@@ -24,3 +24,15 @@ Share opens the device share sheet or copies a direct post link. Reposts appear 
 Email confirmation may be enabled by default in Supabase. If enabled, new users need to confirm the message Supabase sends before they can sign in. Configure SMTP in Supabase before launch if you need reliable email delivery.
 
 For production, also configure rate limits, backups, moderation/reporting, and your privacy/terms pages. The supplied setup is a starter backend, not a full production trust-and-safety system.
+
+
+## Story music (The Rights Foundry)
+
+The optional story-music picker uses The Rights Foundry's licensed catalogue. Keep its API token server-side:
+
+1. In Supabase **Edge Functions → Secrets**, add `RIGHTS_FOUNDRY_API_TOKEN` with your private API token.
+2. Deploy `supabase/functions/music-catalog/index.ts` as an Edge Function named `music-catalog`. Keep JWT verification enabled so only signed-in Gather members can call it.
+3. Run `supabase-story-music.sql` in the Supabase SQL Editor after `supabase-stories.sql`.
+4. Publish the updated frontend files.
+
+Catalogue searches and story sync licences consume Rights Foundry credits. Gather displays the current search and sync rates and asks for confirmation before either chargeable action. Preview audio is for auditioning only; when a member shares a story with music, Gather requests a sync licence, downloads the licensed WAV master, and stores it in the private story bucket. Story music is kept private and expires with the story. The licence covers use within Gather; exporting or sharing the resulting music-bearing story outside Gather requires the provider's separate Export Sync permission and is not enabled by this integration.

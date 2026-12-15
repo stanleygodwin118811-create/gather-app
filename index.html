@@ -348,6 +348,17 @@
       <form id="story-form" class="account-form">
         <label>Photo or video<input name="media" type="file" accept="image/*,video/mp4,video/webm" required></label>
         <label>Caption <span class="optional-label">optional</span><textarea name="caption" maxlength="200" rows="3" placeholder="Add a little context"></textarea></label>
+        <section class="story-music-picker" aria-label="Add music to your story">
+          <p class="story-music-heading">♫ Add music <span class="optional-label">optional</span></p>
+          <div class="story-music-search-row">
+            <input id="story-music-search" type="search" maxlength="200" placeholder="Search songs, artists or moods" aria-label="Search music">
+            <button class="secondary-button" id="story-music-search-button" type="button">Search</button>
+          </div>
+          <p class="story-music-cost-note" id="story-music-cost-note">Music credit rates will load when you open the story composer.</p>
+          <div id="story-music-results" class="story-music-results" aria-live="polite"></div>
+          <div id="story-music-selected" class="story-music-selected" hidden></div>
+          <audio id="story-music-preview" class="story-music-preview" controls preload="none" hidden aria-label="Music preview"></audio>
+        </section>
         <p class="story-upload-note">Videos must be MP4 or WebM, up to 50 MB and 60 seconds.</p>
         <button class="primary-button account-submit" type="submit">Share story <span>↗</span></button>
       </form>

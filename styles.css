@@ -559,3 +559,139 @@ body.theme-dark .g2048 { background: #151b17; } body.theme-dark .g-bar select { 
   .games-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .game-card { padding: 14px; }
 }
+
+
+/* Story music picker */
+.story-music-picker { display: grid; gap: 8px; padding: 12px; border: 1px solid #e6ebe7; border-radius: 12px; background: #fafcfb; }
+.story-music-heading { margin: 0; color: #405d49; font-size: 12px; font-weight: 700; }
+.story-music-search-row { display: flex; gap: 7px; }
+.story-music-search-row input { min-width: 0; flex: 1; margin: 0 !important; }
+.story-music-search-row button { flex: 0 0 auto; padding: 8px 12px; }
+.story-music-cost-note, .story-music-status { margin: 0; color: #7c887f; font-size: 10px; line-height: 1.5; }
+.story-music-results { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+.story-music-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border: 1px solid #e8ede9; border-radius: 9px; background: #fff; }
+.story-music-result > div:first-child { min-width: 0; display: grid; gap: 3px; }
+.story-music-result strong { overflow: hidden; color: #35463a; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.story-music-result small { color: #89938c; font-size: 9px; }
+.story-music-result-actions { display: flex; flex: 0 0 auto; gap: 5px; }
+.story-music-result-actions button, .story-music-selected button { border: 1px solid #dce6de; border-radius: 7px; background: #f4f8f4; color: #45664e; padding: 6px 8px; font-size: 9px; font-weight: 700; }
+.story-music-selected { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px; border-radius: 9px; background: #edf5ee; }
+.story-music-selected > div { min-width: 0; display: grid; gap: 3px; }
+.story-music-selected strong { color: #3d6547; font-size: 10px; }
+.story-music-selected span { overflow: hidden; color: #66766a; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.story-music-preview { width: 100%; height: 34px; }
+.story-viewer-music { position: absolute; z-index: 2; left: 14px; right: 14px; bottom: 60px; display: grid; gap: 5px; padding: 8px 10px; border-radius: 10px; background: #0008; color: #fff; }
+.story-viewer-music span { overflow: hidden; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.story-viewer-music audio { width: 100%; height: 30px; }
+body.theme-dark .story-music-picker { border-color: #3a463d; background: #171e19; }
+body.theme-dark .story-music-result { border-color: #364139; background: #202822; }
+body.theme-dark .story-music-result strong { color: #e4ebe6; }
+body.theme-dark .story-music-selected { background: #2d3b31; }
+body.theme-dark .story-music-selected strong { color: #d4e5d7; }
+@media (max-width: 420px) {
+  .story-music-result { align-items: flex-start; flex-direction: column; }
+  .story-music-viewer { left: 8px; right: 8px; }
+}
+
+
+/* Gather feed refresh — unified content, calm premium styling */
+:root {
+  --green: #527a61;
+  --green-dark: #3f654d;
+  --ink: #202923;
+  --muted: #7e8981;
+  --line: #e8ede9;
+  --surface: #ffffff;
+  --soft-green: #edf4ef;
+  --shadow: 0 8px 28px rgba(35, 55, 42, .055);
+}
+body { background: #f3f5f3; color: var(--ink); }
+.topbar {
+  height: 72px;
+  padding-left: max(28px, calc((100vw - 1440px) / 2 + 38px));
+  padding-right: max(28px, calc((100vw - 1440px) / 2 + 38px));
+  border-bottom-color: #e8ede9;
+  box-shadow: 0 3px 18px rgba(32, 49, 38, .035);
+}
+.layout {
+  max-width: 1500px;
+  grid-template-columns: 220px minmax(460px, 680px) 250px;
+  gap: 34px;
+  padding: 34px 38px 64px;
+}
+.page-heading { margin-bottom: 24px; }
+.page-heading h1 { font-size: 25px; letter-spacing: -.8px; }
+.eyebrow { color: #829287; letter-spacing: 1.5px; }
+.card {
+  border: 1px solid #e7ece8;
+  border-radius: 17px;
+  box-shadow: 0 5px 22px rgba(35, 55, 42, .045);
+}
+.stories-section { margin-bottom: 20px; }
+.composer {
+  padding: 18px 19px 13px;
+  margin-bottom: 29px;
+  border-radius: 17px;
+}
+.composer-prompt {
+  background: #f3f6f3;
+  color: #78857b;
+  padding: 13px 16px;
+  font-size: 13px;
+}
+.composer-actions { justify-content: flex-start; gap: 12px; }
+.composer-actions button {
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 11px;
+}
+.feed-toolbar { margin-bottom: 15px; }
+.feed-toolbar h2 { font-size: 15px; color: #26342b; }
+.feed-toolbar p { font-size: 11px; }
+.feed-filters { border-radius: 10px; padding: 4px; background: #e9eee9; }
+.filter-button { padding: 7px 11px; font-size: 10px; }
+.filter-button.selected { background: #fff; color: #3f654d; box-shadow: 0 1px 4px rgba(32,49,38,.09); }
+#feed { display: grid; gap: 15px; }
+.post-card {
+  padding: 19px 20px 12px;
+  margin: 0;
+  border-radius: 17px;
+  border-color: #e7ece8;
+  box-shadow: 0 5px 22px rgba(35, 55, 42, .045);
+}
+.post-header .avatar { width: 42px; height: 42px; }
+.post-author { font-size: 12px; color: #27352c; }
+.post-meta { font-size: 10px; }
+.post-content, .post-text, .post-body { font-size: 13px; line-height: 1.7; }
+.post-image { border-radius: 12px; overflow: hidden; }
+.post-actions { padding: 5px 0; }
+.post-action { padding: 10px 5px; font-size: 11px; border-radius: 9px; }
+.post-action .action-icon { font-size: 15px; }
+.empty-state { border-radius: 16px; padding: 44px 22px; font-size: 12px; }
+.quote-card { border-radius: 16px; padding: 19px 17px 16px; }
+@media (max-width: 1160px) {
+  .layout { grid-template-columns: 190px minmax(420px, 680px); gap: 28px; padding-left: 28px; padding-right: 28px; }
+}
+@media (max-width: 760px) {
+  .topbar { height: 60px; padding-left: 17px; padding-right: 17px; }
+  .layout { display: block; padding: 23px 14px 90px; }
+  .page-heading h1 { font-size: 22px; }
+  .composer { padding: 15px 14px 10px; margin-bottom: 23px; }
+  .composer-actions { justify-content: space-between; gap: 3px; }
+  .composer-actions button { padding: 9px 6px; font-size: 10px; }
+  .post-card { padding: 15px 14px 10px; border-radius: 15px; }
+  #feed { gap: 12px; }
+  .feed-toolbar { align-items: flex-start; flex-direction: column; gap: 11px; }
+  .feed-filters { width: 100%; }
+  .filter-button { flex: 1; }
+}
+body.theme-dark { background: #121914; }
+body.theme-dark .topbar { border-bottom-color: #29362d; }
+body.theme-dark .card, body.theme-dark .post-card {
+  border-color: #2c3930;
+  box-shadow: 0 6px 22px rgba(0,0,0,.12);
+}
+body.theme-dark .composer-prompt { background: #202a23; }
+body.theme-dark .feed-toolbar h2, body.theme-dark .post-author { color: #e5ede7; }
+body.theme-dark .feed-filters { background: #202a23; }
+body.theme-dark .filter-button.selected { background: #34473a; color: #d9e8dc; }
