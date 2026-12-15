@@ -25,6 +25,9 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   let messageSearchRevision = 0;
   let storyViewerUserId = null;
   let storyViewerIndex = 0;
+  let selectedStoryMusic = null;
+  let storyMusicResults = [];
+  let storyMusicCosts = { search: null, sync: null, spendable: null };
   let communityFilter = "all";
   let activeCommunityId = null;
   let activeCommunityRolesOpen = false;
@@ -309,12 +312,16 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const name = story.display_name || "Gather member";
     const mediaUrl = safeImageUrl(story.media_url);
     const media = story.media_type === "video"
-      ? `<video src="${escapeHtml(mediaUrl)}" controls playsinline aria-label="Story video"></video>`
+      ? `<video src="${escapeHtml(mediaUrl)}" controls playsinline ${story.music_url ? "muted" : ""} aria-label="Story video"></video>`
       : `<img src="${escapeHtml(mediaUrl)}" alt="Story shared by ${escapeHtml(name)}">`;
+    const musicPlayer = story.music_url
+      ? `<div class="story-viewer-music"><span>♫ ${escapeHtml(story.music_title || "Story soundtrack")}${story.music_artist ? ` · ${escapeHtml(story.music_artist)}` : ""}</span><audio src="${escapeHtml(story.music_url)}" controls autoplay preload="none" aria-label="Story music"></audio></div>`
+      : "";
     content.innerHTML = `<div class="story-viewer-frame">
       <div class="story-viewer-progress"><span style="width:${((storyViewerIndex + 1) / userStories.length) * 100}%"></span></div>
       <div class="story-viewer-header">${avatar(name, story.user_id, story.avatar_url)}<div class="story-viewer-author">${escapeHtml(name)}<div class="story-viewer-time">${escapeHtml(relativeTime(story.created_at))}</div></div></div>
       <div class="story-viewer-media">${media}</div>
+      ${musicPlayer}
       ${story.caption ? `<p class="story-viewer-caption">${escapeHtml(story.caption)}</p>` : ""}
       <button class="story-viewer-nav story-viewer-prev" type="button" data-story-nav="prev" aria-label="Previous story" ${storyViewerIndex === 0 ? "disabled" : ""}>‹</button>
       <button class="story-viewer-nav story-viewer-next" type="button" data-story-nav="next" aria-label="Next story" ${storyViewerIndex === userStories.length - 1 ? "disabled" : ""}>›</button>
@@ -830,7 +837,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const userId = authUser.id;
     try {
       const { data, error } = await client.from("stories")
-        .select("id, user_id, media_path, media_type, caption, created_at, expires_at, profiles!stories_user_id_fkey(display_name, avatar_url)")
+        .select("id, user_id, media_path, media_type, caption, music_path, music_track_id, music_title, music_artist, created_at, expires_at, profiles!stories_user_id_fkey(display_name, avatar_url)")
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: true });
       if (error) throw error;
@@ -841,8 +848,16 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         const { data: signedUrl, error: signedUrlError } = await client.storage
           .from("gather-stories").createSignedUrl(story.media_path, remainingSeconds);
         if (signedUrlError) throw signedUrlError;
+        let musicUrl = "";
+        if (story.music_path) {
+          const { data: signedMusic, error: signedMusicError } = await client.storage
+            .from("gather-stories").createSignedUrl(story.music_path, remainingSeconds);
+          if (signedMusicError) throw signedMusicError;
+          musicUrl = signedMusic.signedUrl;
+        }
         return {
           ...story,
+          music_url: musicUrl,
           media_url: signedUrl.signedUrl,
           display_name: story.profiles?.display_name || "Gather member",
           avatar_url: story.profiles?.avatar_url || "",
@@ -2019,7 +2034,9 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         return;
       }
       document.querySelector("#story-form").reset();
+      resetStoryMusicPicker();
       document.querySelector("#story-create-dialog").showModal();
+      void loadStoryMusicCredits();
       return;
     }
     const storyButton = event.target.closest("[data-story-user-id]");
@@ -2029,6 +2046,141 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   document.querySelector("#story-create-dialog").addEventListener("click", (event) => {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
+  async function invokeStoryMusic(action, payload = {}) {
+    const { data, error } = await client.functions.invoke("music-catalog", {
+      body: { action, ...payload },
+    });
+    if (error) throw new Error(error.message || "Music service is unavailable.");
+    if (data?.error) throw new Error(data.error);
+    return data;
+  }
+
+  async function loadStoryMusicCredits() {
+    const note = document.querySelector("#story-music-cost-note");
+    try {
+      const credits = await invokeStoryMusic("credits");
+      storyMusicCosts = {
+        search: Number(credits?.costs?.tracks_search_first_page ?? 0),
+        sync: Number(credits?.costs?.sync ?? 0),
+        spendable: Number(credits?.api_credits?.spendable ?? 0),
+      };
+      note.textContent = `Catalogue search: ${storyMusicCosts.search} credits per search. Adding music to a story: ${storyMusicCosts.sync} credits to license a track. Available: ${storyMusicCosts.spendable}.`;
+    } catch (error) {
+      storyMusicCosts = { search: null, sync: null, spendable: null };
+      note.textContent = "Music credit rates couldn't be checked. Try again before searching or sharing.";
+    }
+  }
+
+  function resetStoryMusicPicker() {
+    selectedStoryMusic = null;
+    storyMusicResults = [];
+    const results = document.querySelector("#story-music-results");
+    const selected = document.querySelector("#story-music-selected");
+    const audio = document.querySelector("#story-music-preview");
+    document.querySelector("#story-music-search").value = "";
+    results.innerHTML = "";
+    selected.hidden = true;
+    selected.innerHTML = "";
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
+
+  async function searchStoryMusic() {
+    const input = document.querySelector("#story-music-search");
+    const query = input.value.trim();
+    if (query.length < 2) {
+      showToast("Enter at least two characters to search for music.");
+      return;
+    }
+    if (storyMusicCosts.search === null) await loadStoryMusicCredits();
+    if (storyMusicCosts.search === null) {
+      showToast("Music credit rates are unavailable. Please try again.");
+      return;
+    }
+    if (!window.confirm(`This music search uses ${storyMusicCosts.search} Rights Foundry credits. Continue?`)) return;
+
+    const button = document.querySelector("#story-music-search-button");
+    const results = document.querySelector("#story-music-results");
+    button.disabled = true;
+    button.textContent = "Searching…";
+    results.innerHTML = '<p class="story-music-status">Finding tracks…</p>';
+    try {
+      const response = await invokeStoryMusic("search", { query });
+      storyMusicResults = Array.isArray(response.data) ? response.data : [];
+      results.innerHTML = storyMusicResults.length ? storyMusicResults.map((track) => `
+        <article class="story-music-result">
+          <div><strong>${escapeHtml(track.title || "Untitled track")}</strong><small>${escapeHtml(track.artist || "Unknown artist")} · ${Math.floor(Number(track.duration || 0) / 60)}:${String(Math.floor(Number(track.duration || 0) % 60)).padStart(2, "0")}</small></div>
+          <div class="story-music-result-actions">
+            <button type="button" data-story-music-preview="${escapeHtml(track.id)}">Preview</button>
+            <button type="button" data-story-music-select="${escapeHtml(track.id)}">Select</button>
+          </div>
+        </article>`).join("") : '<p class="story-music-status">No tracks found. Try another search.</p>';
+    } catch (error) {
+      results.innerHTML = `<p class="story-music-status">${escapeHtml(error.message || "Music search failed.")}</p>`;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Search";
+    }
+  }
+
+  function selectStoryMusic(trackId) {
+    const track = storyMusicResults.find((item) => String(item.id) === String(trackId));
+    if (!track) return;
+    selectedStoryMusic = {
+      id: String(track.id),
+      title: String(track.title || "Untitled track"),
+      artist: String(track.artist || ""),
+    };
+    const selected = document.querySelector("#story-music-selected");
+    selected.hidden = false;
+    selected.innerHTML = `<div><strong>Selected soundtrack</strong><span>${escapeHtml(selectedStoryMusic.title)} · ${escapeHtml(selectedStoryMusic.artist)}</span></div><button type="button" id="story-music-remove">Remove</button>`;
+    document.querySelector("#story-music-preview").pause();
+  }
+
+  document.querySelector("#story-music-search-button").addEventListener("click", searchStoryMusic);
+  document.querySelector("#story-music-search").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      searchStoryMusic();
+    }
+  });
+  document.querySelector("#story-music-results").addEventListener("click", async (event) => {
+    const previewButton = event.target.closest("[data-story-music-preview]");
+    const selectButton = event.target.closest("[data-story-music-select]");
+    if (previewButton) {
+      const track = storyMusicResults.find((item) => String(item.id) === previewButton.dataset.storyMusicPreview);
+      if (!track?.asset_url) return;
+      const audio = document.querySelector("#story-music-preview");
+      if (audio.src === track.asset_url && !audio.paused) audio.pause();
+      else {
+        audio.src = track.asset_url;
+        audio.hidden = false;
+        try { await audio.play(); } catch (error) { showToast("Press play on the preview player."); }
+      }
+    }
+    if (selectButton) selectStoryMusic(selectButton.dataset.storyMusicSelect);
+  });
+  document.querySelector("#story-music-selected").addEventListener("click", (event) => {
+    if (event.target.id === "story-music-remove") resetStoryMusicPicker();
+  });
+
+  async function uploadLicensedStoryMusic(track) {
+    const syncResult = await invokeStoryMusic("sync", { track_id: track.id });
+    const downloadUrl = syncResult?.data?.download_url;
+    if (!downloadUrl) throw new Error("The music licence was issued, but no audio file was returned.");
+    const response = await fetch(downloadUrl);
+    if (!response.ok) throw new Error("The licensed music file couldn't be downloaded.");
+    const audioBlob = await response.blob();
+    if (audioBlob.size > 50 * 1024 * 1024) throw new Error("This music file is larger than Gather's current story upload limit.");
+    const path = `${authUser.id}/${crypto.randomUUID()}.wav`;
+    const { error } = await client.storage.from("gather-stories").upload(path, audioBlob, {
+      contentType: "audio/wav", cacheControl: "3600", upsert: false,
+    });
+    if (error) throw error;
+    return path;
+  }
+
   document.querySelector("#story-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!authUser) {
@@ -2043,26 +2195,48 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       showToast("Choose a photo or video to share.");
       return;
     }
+    if (selectedStoryMusic) {
+      if (storyMusicCosts.sync === null) await loadStoryMusicCredits();
+      if (storyMusicCosts.sync === null) {
+        showToast("Music credit rates are unavailable. Remove the music or try again.");
+        return;
+      }
+      const enoughCredits = storyMusicCosts.spendable === null || storyMusicCosts.spendable >= storyMusicCosts.sync;
+      if (!enoughCredits) {
+        showToast("There aren't enough Rights Foundry credits to license this track.");
+        return;
+      }
+      if (!window.confirm(`Adding "${selectedStoryMusic.title}" will license it for this story and use ${storyMusicCosts.sync} Rights Foundry credits. Continue?`)) return;
+    }
     let mediaPath = "";
+    let musicPath = "";
     try {
       const { path, mediaType } = await uploadStoryMedia(file);
       mediaPath = path;
+      if (selectedStoryMusic) musicPath = await uploadLicensedStoryMusic(selectedStoryMusic);
       const { error } = await client.rpc("create_gather_story", {
         p_media_path: path,
         p_media_type: mediaType,
         p_caption: form.elements.caption.value.trim(),
+        p_music_path: musicPath || null,
+        p_music_track_id: selectedStoryMusic?.id || null,
+        p_music_title: selectedStoryMusic?.title || null,
+        p_music_artist: selectedStoryMusic?.artist || null,
       });
       if (error) throw error;
       mediaPath = "";
+      musicPath = "";
       form.reset();
+      resetStoryMusicPicker();
       document.querySelector("#story-create-dialog").close();
       if (await loadStories()) showToast("Your story is live for 24 hours.");
     } catch (error) {
-      if (mediaPath) {
+      for (const unusedPath of [mediaPath, musicPath]) {
+        if (!unusedPath) continue;
         try {
-          await removeStoredStoryMedia(mediaPath);
+          await removeStoredStoryMedia(unusedPath);
         } catch (cleanupError) {
-          showError("The unused story media couldn't be removed.", cleanupError);
+          showError("Unused story media couldn't be removed.", cleanupError);
         }
       }
       showError("Your story couldn't be shared.", error);
