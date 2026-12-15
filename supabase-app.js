@@ -328,11 +328,21 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     </div>`;
   }
 
+  function startStoryMusicPlayback() {
+    const audio = document.querySelector("#story-viewer-content .story-viewer-music audio");
+    if (audio) audio.play().catch(() => {
+      showToast("Tap play on the story soundtrack to hear it.");
+    });
+  }
+
   function openStoryViewer(userId) {
     storyViewerUserId = userId;
     storyViewerIndex = 0;
     renderStoryViewer();
-    if (activeStoriesFor(userId).length) document.querySelector("#story-viewer-dialog").showModal();
+    if (activeStoriesFor(userId).length) {
+      document.querySelector("#story-viewer-dialog").showModal();
+      startStoryMusicPlayback();
+    }
   }
 
   function renderFeed() {
@@ -2251,6 +2261,8 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.querySelector("#story-viewer-dialog").addEventListener("close", () => {
+    const audio = document.querySelector("#story-viewer-content .story-viewer-music audio");
+    if (audio) audio.pause();
     storyViewerUserId = null;
     document.querySelector("#story-viewer-content").innerHTML = "";
   });
@@ -2259,6 +2271,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (!button) return;
     storyViewerIndex += button.dataset.storyNav === "next" ? 1 : -1;
     renderStoryViewer();
+    startStoryMusicPlayback();
   });
   window.setInterval(() => {
     const activeStories = stories.filter((story) => Date.parse(story.expires_at) > Date.now());
