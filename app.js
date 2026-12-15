@@ -147,7 +147,7 @@ function refreshIdentity() {
     element.innerHTML = imageData ? `<img src="${escapeHtml(imageData)}" alt="">` : escapeHtml(initials);
     element.className = `avatar ${avatarClass} current-avatar`;
   });
-  document.querySelector("#composer-prompt").textContent = `What's on your mind, ${user.name.split(/\s+/)[0]}?`;
+  document.querySelector("#composer-prompt").textContent = `What's happening in ${user.name.split(/\s+/)[0]}'s world?`;
 }
 
 function loadPosts() {

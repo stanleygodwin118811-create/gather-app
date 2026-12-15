@@ -92,7 +92,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const avatarText = initials(name);
     document.querySelector("#account-name").textContent = name;
     document.querySelector("#sidebar-name").textContent = name;
-    document.querySelector("#composer-prompt").textContent = `What's on your mind, ${name.split(/\s+/)[0]}?`;
+    document.querySelector("#composer-prompt").textContent = `What's happening in ${name.split(/\s+/)[0]}'s world?`;
     document.querySelectorAll(".current-avatar").forEach((element) => {
       const imageUrl = safeImageUrl(profile?.avatar_url);
       element.innerHTML = imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="">` : escapeHtml(avatarText);
