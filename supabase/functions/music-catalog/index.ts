@@ -51,7 +51,7 @@ Deno.serve(async (req: Request) => {
 
     if (action === "sync") {
       const trackId = String(body?.track_id || "");
-      if (!/^\\d{1,20}$/.test(trackId)) return json({ error: "Choose a valid music track." }, 400);
+      if (!/^\d{1,20}$/.test(trackId)) return json({ error: "Choose a valid music track." }, 400);
 
       const creditResponse = await fetch(`${base}/v1/credits`, { headers });
       const creditData = await creditResponse.json();
