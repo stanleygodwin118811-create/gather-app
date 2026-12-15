@@ -27,7 +27,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   let storyViewerIndex = 0;
   let selectedStoryMusic = null;
   let storyMusicResults = [];
-  let storyMusicCosts = { search: null, preview: null, sync: null, spendable: null };
+  let storyMusicCosts = { search: null, sync: null, spendable: null };
   let communityFilter = "all";
   let activeCommunityId = null;
   let activeCommunityRolesOpen = false;
@@ -2061,13 +2061,12 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       const credits = await invokeStoryMusic("credits");
       storyMusicCosts = {
         search: Number(credits?.costs?.tracks_search_first_page ?? 0),
-        preview: Number(credits?.costs?.track_detail ?? 0),
         sync: Number(credits?.costs?.sync ?? 0),
         spendable: Number(credits?.api_credits?.spendable ?? 0),
       };
-      note.textContent = `Search: ${storyMusicCosts.search} credits. Each preview: ${storyMusicCosts.preview} credits. Add music to a story: ${storyMusicCosts.sync} credits to license the track. Available: ${storyMusicCosts.spendable}.`;
+      note.textContent = `Search: ${storyMusicCosts.search} credits. Adding music to a story: ${storyMusicCosts.sync} credits to license the track. Preview streams are metered by the provider, but are not currently deducted from credits. Available: ${storyMusicCosts.spendable}.`;
     } catch (error) {
-      storyMusicCosts = { search: null, preview: null, sync: null, spendable: null };
+      storyMusicCosts = { search: null, sync: null, spendable: null };
       note.textContent = "Music credit rates couldn't be checked. Try again before searching or sharing.";
     }
   }
@@ -2152,25 +2151,16 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (previewButton) {
       const track = storyMusicResults.find((item) => String(item.id) === previewButton.dataset.storyMusicPreview);
       if (!track) return;
-      if (storyMusicCosts.preview === null) await loadStoryMusicCredits();
-      if (storyMusicCosts.preview === null) {
-        showToast("Preview credit rates are unavailable. Please try again.");
+      if (!track.asset_url) {
+        showToast("No preview is available for this track.");
         return;
       }
-      if (!window.confirm(`Getting this track's preview uses ${storyMusicCosts.preview} Rights Foundry credits. Continue?`)) return;
-      previewButton.disabled = true;
-      try {
-        const previewResult = await invokeStoryMusic("preview", { track_id: track.id });
-        const previewUrl = previewResult?.data?.asset_url;
-        if (!previewUrl) throw new Error("No preview is available for this track.");
-        const audio = document.querySelector("#story-music-preview");
-        audio.src = previewUrl;
+      const audio = document.querySelector("#story-music-preview");
+      if (audio.src === track.asset_url && !audio.paused) audio.pause();
+      else {
+        audio.src = track.asset_url;
         audio.hidden = false;
         try { await audio.play(); } catch (error) { showToast("Press play on the preview player."); }
-      } catch (error) {
-        showToast(error.message || "This track preview couldn't be loaded.");
-      } finally {
-        previewButton.disabled = false;
       }
     }
     if (selectButton) selectStoryMusic(selectButton.dataset.storyMusicSelect);
