@@ -62,8 +62,8 @@ begin
      p_media_path !~ ('^' || current_user_id::text || '/[A-Za-z0-9._-]+$') then
     raise exception 'Choose a valid story photo or video.';
   end if;
-  if (p_media_type = 'image' and p_media_path !~ '\\.jpg$') or
-     (p_media_type = 'video' and p_media_path !~ '\\.(mp4|webm)$') then
+  if (p_media_type = 'image' and p_media_path !~ '[.]jpg$') or
+     (p_media_type = 'video' and p_media_path !~ '[.](mp4|webm)$') then
     raise exception 'The story file type does not match its media.';
   end if;
   if not exists (
@@ -74,7 +74,7 @@ begin
   end if;
 
   if p_music_path is not null then
-    if p_music_path !~ ('^' || current_user_id::text || '/[A-Za-z0-9._-]+\\.wav$') or
+    if p_music_path !~ ('^' || current_user_id::text || '/[A-Za-z0-9._-]+[.]wav$') or
        p_music_track_id is null or p_music_title is null or
        not exists (
          select 1 from storage.objects o
