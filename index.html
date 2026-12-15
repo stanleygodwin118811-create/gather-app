@@ -11,6 +11,9 @@
     <script src="supabase-config.js" defer></script>
     <script src="settings.js" defer></script>
     <script src="media-utils.js" defer></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js" defer></script>
+    <script src="games.js" defer></script>
+    <script src="mobile-more.js" defer></script>
     <script src="supabase-app.js" defer></script>
     <script src="app.js" defer></script>
   </head>
@@ -40,6 +43,7 @@
         <button class="nav-row" data-view="saved"><span class="nav-icon icon-saved">♡</span><span>Saved posts</span><span class="nav-count" id="saved-count">0</span></button>
         <button class="nav-row" data-view="messages"><span class="nav-icon">▤</span><span>Messages</span><span class="nav-count" id="messages-count" hidden>0</span></button>
         <button class="nav-row" data-view="friends"><span class="nav-icon icon-friends">♟</span><span>Friends</span></button>
+        <button class="nav-row" data-view="games"><span class="nav-icon">♞</span><span>Games</span></button>
         <button class="nav-row" data-view="settings"><span class="nav-icon">⚙</span><span>Settings &amp; privacy</span></button>
         <p class="side-heading side-heading-spaced">YOUR SHORTCUTS</p>
         <button class="shortcut-row" data-toast="The Sunday Club is coming soon."><span class="shortcut-thumb thumb-one">☕</span><span>The Sunday Club</span></button>
@@ -219,6 +223,7 @@
             </div>
           </div>
         </section>
+        <section id="games-page" class="games-page" aria-label="Games" hidden></section>
         <section id="messages-page" class="messages-page" aria-label="Messages" hidden>
           <header class="messages-heading">
             <div><p class="eyebrow">YOUR PEOPLE</p><h1>Messages</h1></div>
@@ -242,14 +247,22 @@
     </div>
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button class="active" data-view="feed" aria-label="Home feed"><span class="mobile-nav-icon" aria-hidden="true">⌂</span><span class="mobile-nav-label">Home</span></button>
-      <button data-view="messages" aria-label="Messages"><span class="mobile-nav-icon" aria-hidden="true">▤</span><span id="mobile-messages-count" class="mobile-nav-unread" hidden>0</span><span class="mobile-nav-label">Messages</span></button>
-      <button data-view="friends" aria-label="Friends"><span class="mobile-nav-icon" aria-hidden="true">♟</span><span class="mobile-nav-label">Friends</span></button>
+      <button data-view="games" aria-label="Games"><span class="mobile-nav-icon" aria-hidden="true">♞</span><span class="mobile-nav-label">Games</span></button>
       <button id="mobile-create" aria-label="Create post"><span class="mobile-nav-icon" aria-hidden="true">＋</span><span class="mobile-nav-label">Create</span></button>
-      <button data-view="saved" aria-label="Saved posts"><span class="mobile-nav-icon" aria-hidden="true">♡</span><span class="mobile-nav-label">Saved</span></button>
-      <button data-toast="Your notifications are all caught up." aria-label="Notifications"><span class="mobile-nav-icon" aria-hidden="true">♧</span><span class="mobile-nav-label">Alerts</span></button>
-      <button data-view="profile" aria-label="Profile"><span class="mobile-nav-icon avatar-wrap"><span class="avatar avatar-me current-avatar">G</span></span><span class="mobile-nav-label">Profile</span></button>
-      <button data-view="communities" aria-label="Pages and groups"><span class="mobile-nav-icon" aria-hidden="true">▤</span><span class="mobile-nav-label">Pages<br>Groups</span></button>
+      <button data-view="messages" aria-label="Messages"><span class="mobile-nav-icon" aria-hidden="true">▤</span><span id="mobile-messages-count" class="mobile-nav-unread" hidden>0</span><span class="mobile-nav-label">Messages</span></button>
+      <button id="mobile-more" aria-label="More options" aria-expanded="false" aria-controls="more-sheet"><span class="mobile-nav-icon" aria-hidden="true">☰</span><span class="mobile-nav-label">More</span></button>
     </nav>
+    <div id="more-sheet" class="more-sheet" hidden>
+      <div class="more-backdrop" data-more-close></div>
+      <div class="more-panel" role="menu" aria-label="More">
+        <button data-view="profile" role="menuitem"><span class="avatar avatar-me current-avatar">G</span>Profile</button>
+        <button data-view="friends" role="menuitem"><span class="more-icon">♟</span>Friends</button>
+        <button data-view="saved" role="menuitem"><span class="more-icon">♡</span>Saved posts</button>
+        <button data-view="communities" role="menuitem"><span class="more-icon">▤</span>Pages &amp; groups</button>
+        <button data-toast="Your notifications are all caught up." role="menuitem"><span class="more-icon">♧</span>Alerts</button>
+        <button data-view="settings" role="menuitem"><span class="more-icon">⚙</span>Settings &amp; privacy</button>
+      </div>
+    </div>
     <dialog id="account-dialog" class="account-dialog">
       <button class="dialog-close" type="button" aria-label="Close">×</button>
       <section id="auth-view">

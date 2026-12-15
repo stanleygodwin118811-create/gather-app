@@ -358,19 +358,23 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const isCommunitiesView = activeView === "communities";
     const isSettingsView = activeView === "settings";
     const isMessagesView = activeView === "messages";
-    document.querySelector("#feed-page").hidden = isProfileView || isCommunitiesView || isSettingsView || isMessagesView;
+  const isGamesView = activeView === "games";
+    document.querySelector("#feed-page").hidden = isProfileView || isCommunitiesView || isSettingsView || isMessagesView || isGamesView;
     document.querySelector("#profile-page").hidden = !isProfileView;
     document.querySelector("#communities-page").hidden = !isCommunitiesView;
     document.querySelector("#settings-page").hidden = !isSettingsView;
     document.querySelector("#messages-page").hidden = !isMessagesView;
+  document.querySelector("#games-page").hidden = !isGamesView;
     document.querySelector(".layout").classList.toggle("profile-mode", isProfileView);
     document.querySelector(".layout").classList.toggle("communities-mode", isCommunitiesView);
     document.querySelector(".layout").classList.toggle("settings-mode", isSettingsView);
     document.querySelector(".layout").classList.toggle("messages-mode", isMessagesView);
+  document.querySelector(".layout").classList.toggle("games-mode", isGamesView);
     if (isProfileView) renderProfilePage();
     if (isCommunitiesView) renderCommunities();
     if (isSettingsView) renderSettingsPage();
     if (isMessagesView) renderMessagesPage();
+  if (isGamesView) window.GatherGames?.render();
     renderUnreadMessageBadge();
     document.querySelectorAll("[data-view]").forEach((button) => {
       const selected = button.dataset.view === activeView;
