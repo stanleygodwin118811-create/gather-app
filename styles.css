@@ -559,3 +559,36 @@ body.theme-dark .g2048 { background: #151b17; } body.theme-dark .g-bar select { 
   .games-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
   .game-card { padding: 14px; }
 }
+
+
+/* Story music picker */
+.story-music-picker { display: grid; gap: 8px; padding: 12px; border: 1px solid #e6ebe7; border-radius: 12px; background: #fafcfb; }
+.story-music-heading { margin: 0; color: #405d49; font-size: 12px; font-weight: 700; }
+.story-music-search-row { display: flex; gap: 7px; }
+.story-music-search-row input { min-width: 0; flex: 1; margin: 0 !important; }
+.story-music-search-row button { flex: 0 0 auto; padding: 8px 12px; }
+.story-music-cost-note, .story-music-status { margin: 0; color: #7c887f; font-size: 10px; line-height: 1.5; }
+.story-music-results { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+.story-music-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border: 1px solid #e8ede9; border-radius: 9px; background: #fff; }
+.story-music-result > div:first-child { min-width: 0; display: grid; gap: 3px; }
+.story-music-result strong { overflow: hidden; color: #35463a; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.story-music-result small { color: #89938c; font-size: 9px; }
+.story-music-result-actions { display: flex; flex: 0 0 auto; gap: 5px; }
+.story-music-result-actions button, .story-music-selected button { border: 1px solid #dce6de; border-radius: 7px; background: #f4f8f4; color: #45664e; padding: 6px 8px; font-size: 9px; font-weight: 700; }
+.story-music-selected { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px; border-radius: 9px; background: #edf5ee; }
+.story-music-selected > div { min-width: 0; display: grid; gap: 3px; }
+.story-music-selected strong { color: #3d6547; font-size: 10px; }
+.story-music-selected span { overflow: hidden; color: #66766a; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.story-music-preview { width: 100%; height: 34px; }
+.story-viewer-music { position: absolute; z-index: 2; left: 14px; right: 14px; bottom: 60px; display: grid; gap: 5px; padding: 8px 10px; border-radius: 10px; background: #0008; color: #fff; }
+.story-viewer-music span { overflow: hidden; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.story-viewer-music audio { width: 100%; height: 30px; }
+body.theme-dark .story-music-picker { border-color: #3a463d; background: #171e19; }
+body.theme-dark .story-music-result { border-color: #364139; background: #202822; }
+body.theme-dark .story-music-result strong { color: #e4ebe6; }
+body.theme-dark .story-music-selected { background: #2d3b31; }
+body.theme-dark .story-music-selected strong { color: #d4e5d7; }
+@media (max-width: 420px) {
+  .story-music-result { align-items: flex-start; flex-direction: column; }
+  .story-music-viewer { left: 8px; right: 8px; }
+}
