@@ -11,6 +11,8 @@
     <script src="supabase-config.js" defer></script>
     <script src="settings.js" defer></script>
     <script src="media-utils.js" defer></script>
+    <script src="world-news.js" defer></script>
+    <script src="world-news-ui.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js" defer></script>
     <script src="games.js" defer></script>
     <script src="mobile-more.js" defer></script>
@@ -18,17 +20,20 @@
     <script src="app.js" defer></script>
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <button class="back-button" id="back-button" type="button" aria-label="Go back" hidden><span aria-hidden="true">←</span></button>
     <header class="topbar">
-      <a class="brand" href="#" aria-label="Gather home"><span class="brand-mark">g</span><span>gather</span></a>
+      <a class="brand" href="#" id="brand-refresh" aria-label="Gather — refresh news feed"><span class="brand-mark">g</span><span>gather</span></a>
       <label class="search-box">
         <span aria-hidden="true">⌕</span>
         <input id="search-input" type="search" placeholder="Search Gather" autocomplete="off" aria-label="Search posts">
         <kbd>⌘ K</kbd>
       </label>
       <div class="top-actions">
-        <button class="icon-button mobile-search" aria-label="Search">⌕</button>
+        <button class="icon-button mobile-search" aria-label="Search" data-open-search>⌕</button>
         <button class="icon-button" id="messages-button" aria-label="Messages">▤<span id="messages-unread-badge" class="notification-dot" hidden></span></button>
-        <button class="icon-button" aria-label="Notifications" data-toast="You're all caught up!">♧<span class="notification-dot"></span></button>
+        <button class="icon-button marketplace-top-button" type="button" data-view="marketplace" aria-label="Marketplace">▧</button>
+        <button class="icon-button" aria-label="Notifications" data-view="notifications" id="notifications-button">♧<span id="notifications-unread-badge" class="notification-dot" hidden></span></button>
         <button class="profile-button" id="account-button" aria-label="Account options"><span class="avatar avatar-me current-avatar">G</span><span class="profile-name" id="account-name">Guest</span><span class="chevron">⌄</span></button>
       </div>
     </header>
@@ -38,13 +43,15 @@
         <button class="mini-profile nav-row" id="sidebar-profile" data-view="profile"><span class="avatar avatar-me current-avatar">G</span><span id="sidebar-name">Guest</span></button>
         <div class="side-divider"></div>
         <p class="side-heading">YOUR SPACE</p>
-        <button class="nav-row active" data-view="feed"><span class="nav-icon icon-home">⌂</span><span>Home feed</span></button>
+        <button class="nav-row active" data-view="feed"><span class="nav-icon icon-home">⌂</span><span>News feed</span></button>
+        <button class="nav-row" data-view="messages"><span class="nav-icon">▤</span><span>Messages</span><span class="nav-count" id="messages-count" hidden>0</span></button>
+        <button class="nav-row" data-view="notifications"><span class="nav-icon">♧</span><span>Notifications</span><span class="nav-count" id="notifications-count" hidden>0</span></button>
+        <button class="nav-row" data-view="marketplace"><span class="nav-icon">▧</span><span>Marketplace</span></button>
         <button class="nav-row" data-view="communities"><span class="nav-icon icon-friends">▤</span><span>Pages &amp; groups</span></button>
         <button class="nav-row" data-view="saved"><span class="nav-icon icon-saved">♡</span><span>Saved posts</span><span class="nav-count" id="saved-count">0</span></button>
-        <button class="nav-row" data-view="messages"><span class="nav-icon">▤</span><span>Messages</span><span class="nav-count" id="messages-count" hidden>0</span></button>
         <button class="nav-row" data-view="friends"><span class="nav-icon icon-friends">♟</span><span>Friends</span></button>
-        <button class="nav-row" data-view="games"><span class="nav-icon">♞</span><span>Games</span></button>
         <button class="nav-row" data-view="settings"><span class="nav-icon">⚙</span><span>Settings &amp; privacy</span></button>
+        <button class="nav-row" id="desktop-more-open" type="button" aria-expanded="false" aria-controls="more-sheet"><span class="nav-icon">☰</span><span>More</span></button>
         <p class="side-heading side-heading-spaced">YOUR SHORTCUTS</p>
         <button class="shortcut-row" data-toast="The Sunday Club is coming soon."><span class="shortcut-thumb thumb-one">☕</span><span>The Sunday Club</span></button>
         <button class="shortcut-row" data-toast="Wander Often is coming soon."><span class="shortcut-thumb thumb-two">✈</span><span>Wander Often</span></button>
@@ -52,7 +59,7 @@
         <div class="sidebar-footer">Privacy · Terms · About · Help<br>© <span id="copyright-year"></span> Gather Social</div>
       </aside>
 
-      <main class="main-content">
+      <main class="main-content" id="main-content" tabindex="-1">
         <div id="feed-page">
         <div class="page-heading">
           <div>
@@ -63,6 +70,10 @@
         </div>
 
         <section class="stories-section" aria-label="Stories">
+          <div class="stories-heading">
+            <h2>Stories</h2>
+            <span>Little moments, here for 24 hours</span>
+          </div>
           <div class="stories-strip" id="story-strip" aria-live="polite"></div>
         </section>
 
@@ -80,8 +91,8 @@
           <form id="post-form" class="post-form">
             <textarea id="post-text" maxlength="5000" rows="3" placeholder="Share a little something..." aria-label="Write a post"></textarea>
             <div id="image-preview" class="image-preview" hidden></div>
-            <input id="post-image" class="visually-hidden" type="file" accept="image/*,video/mp4,video/webm" aria-label="Choose a photo or video">
-            <div class="form-bottom"><span id="char-count">0 / 5000</span><button class="primary-button" type="submit">Share post <span>↗</span></button></div>
+            <input id="post-image" class="visually-hidden" type="file" accept="image/*,video/mp4,video/webm" multiple aria-label="Choose photos or videos">
+            <div class="form-bottom"><span id="char-count">0 / 5000</span><div class="form-bottom-actions"><button class="secondary-button" type="button" id="post-cancel">Cancel</button><button class="primary-button" type="submit">Share post <span>↗</span></button></div></div>
           </form>
         </section>
 
@@ -94,6 +105,21 @@
           </div>
         </div>
         <section id="feed" class="feed" aria-live="polite"></section>
+        </div>
+        <div id="search-page" class="search-page" hidden>
+          <header class="search-page-heading">
+            <div><p class="eyebrow">DISCOVER</p><h1 id="search-page-title">Search Gather</h1><p id="search-page-subtitle">World headlines, people and posts — all in one place.</p></div>
+          </header>
+          <section class="world-news-section card" aria-label="World news highlight" id="search-world-news">
+            <div class="world-news-heading">
+              <h2>World news highlight</h2>
+              <span>Live headlines from around the world</span>
+            </div>
+            <div id="world-news-strip" class="world-news-strip" aria-live="polite">
+              <p class="news-empty">Loading headlines…</p>
+            </div>
+          </section>
+          <section id="search-results" class="search-results" aria-live="polite"></section>
         </div>
         <section id="profile-page" class="profile-page" aria-label="Your profile" hidden>
           <div class="profile-hero card">
@@ -224,6 +250,10 @@
           </div>
         </section>
         <section id="games-page" class="games-page" aria-label="Games" hidden></section>
+        <section id="marketplace-page" class="marketplace-page" aria-label="Marketplace" hidden></section>
+        <section id="dating-page" class="dating-page" aria-label="Dating discovery" hidden></section>
+        <section id="friends-page" class="friends-page" aria-label="Friends" hidden></section>
+        <section id="notifications-page" class="notifications-page" aria-label="Notifications" hidden></section>
         <section id="messages-page" class="messages-page" aria-label="Messages" hidden>
           <header class="messages-heading">
             <div><p class="eyebrow">YOUR PEOPLE</p><h1>Messages</h1></div>
@@ -242,14 +272,25 @@
       </main>
 
       <aside class="right-sidebar">
+        <section class="right-card trending-card">
+          <div class="right-card-heading"><h2>Trending news</h2><button class="more-button" type="button" aria-label="Refresh trending news" id="trending-refresh">···</button></div>
+          <div id="trending-news-list" class="trending-news-list" aria-live="polite"><p class="news-empty">Loading what's happening…</p></div>
+        </section>
+        <section class="right-card">
+          <div class="right-card-heading"><h2>Today on Gather</h2><button class="more-button" type="button" aria-label="More feed options" data-toast="Your daily feed is up to date.">···</button></div>
+          <div class="gather-pulse">
+            <div><span class="pulse-icon" aria-hidden="true">♧</span><p><strong>Stay close</strong><span>Share the moments that matter.</span></p></div>
+            <div><span class="pulse-icon pulse-blue" aria-hidden="true">♡</span><p><strong>Connect gently</strong><span>React, comment, or send a message.</span></p></div>
+          </div>
+        </section>
         <section class="quote-card"><span class="quote-mark">“</span><p>Life is better when you share the little things.</p><span class="quote-credit">A LITTLE REMINDER FOR TODAY</span><span class="quote-flower">✿</span></section>
       </aside>
     </div>
     <nav class="mobile-nav" aria-label="Mobile navigation">
-      <button class="active" data-view="feed" aria-label="Home feed"><span class="mobile-nav-icon" aria-hidden="true">⌂</span><span class="mobile-nav-label">Home</span></button>
-      <button data-view="games" aria-label="Games"><span class="mobile-nav-icon" aria-hidden="true">♞</span><span class="mobile-nav-label">Games</span></button>
-      <button id="mobile-create" aria-label="Create post"><span class="mobile-nav-icon" aria-hidden="true">＋</span><span class="mobile-nav-label">Create</span></button>
-      <button data-view="messages" aria-label="Messages"><span class="mobile-nav-icon" aria-hidden="true">▤</span><span id="mobile-messages-count" class="mobile-nav-unread" hidden>0</span><span class="mobile-nav-label">Messages</span></button>
+      <button class="active" data-view="feed" aria-label="News feed"><span class="mobile-nav-icon" aria-hidden="true">⌂</span><span class="mobile-nav-label">News</span></button>
+      <button type="button" data-open-search aria-label="Search"><span class="mobile-nav-icon" aria-hidden="true">⌕</span><span class="mobile-nav-label">Search</span></button>
+      <button data-view="marketplace" aria-label="Marketplace"><span class="mobile-nav-icon" aria-hidden="true">▧</span><span class="mobile-nav-label">Marketplace</span></button>
+      <button data-view="notifications" aria-label="Notifications"><span class="mobile-nav-icon" aria-hidden="true">♧</span><span id="mobile-notifications-count" class="mobile-nav-unread" hidden>0</span><span class="mobile-nav-label">Notifications</span></button>
       <button id="mobile-more" aria-label="More options" aria-expanded="false" aria-controls="more-sheet"><span class="mobile-nav-icon" aria-hidden="true">☰</span><span class="mobile-nav-label">More</span></button>
     </nav>
     <div id="more-sheet" class="more-sheet" hidden>
@@ -257,9 +298,13 @@
       <div class="more-panel" role="menu" aria-label="More">
         <button data-view="profile" role="menuitem"><span class="avatar avatar-me current-avatar">G</span>Profile</button>
         <button data-view="friends" role="menuitem"><span class="more-icon">♟</span>Friends</button>
+        <button data-view="dating" role="menuitem"><span class="more-icon">♡</span>Dating</button>
+        <button data-view="games" role="menuitem"><span class="more-icon">♞</span>Games</button>
+        <button data-view="marketplace" role="menuitem"><span class="more-icon">▧</span>Marketplace</button>
         <button data-view="saved" role="menuitem"><span class="more-icon">♡</span>Saved posts</button>
         <button data-view="communities" role="menuitem"><span class="more-icon">▤</span>Pages &amp; groups</button>
-        <button data-toast="Your notifications are all caught up." role="menuitem"><span class="more-icon">♧</span>Alerts</button>
+        <button data-view="messages" role="menuitem"><span class="more-icon">▤</span>Messages</button>
+        <button data-view="notifications" role="menuitem"><span class="more-icon">♧</span>Notifications</button>
         <button data-view="settings" role="menuitem"><span class="more-icon">⚙</span>Settings &amp; privacy</button>
       </div>
     </div>
@@ -337,6 +382,59 @@
         <label>Description<textarea name="description" maxlength="500" rows="4" placeholder="What is this community about?"></textarea></label>
         <p class="community-visibility-note">Pages are visible to signed-in Gather members. Groups are open for members to join.</p>
         <button class="primary-button account-submit" id="community-submit" type="submit">Create community <span>↗</span></button>
+      </form>
+    </dialog>
+    <dialog id="listing-dialog" class="account-dialog listing-dialog">
+      <button class="dialog-close" id="listing-dialog-close" type="button" aria-label="Close">×</button>
+      <span class="dialog-brand brand-mark">g</span>
+      <p class="eyebrow dialog-eyebrow">MARKETPLACE</p>
+      <h2>List something for sale</h2>
+      <p class="dialog-description">Tell people nearby what you're selling.</p>
+      <form id="listing-form" class="account-form">
+        <label>Title<input name="title" maxlength="120" required placeholder="What are you selling?"></label>
+        <div class="listing-form-row">
+          <label>Price<input name="price" type="number" min="0" step="0.01" placeholder="0.00"></label>
+          <label>Currency
+            <select name="currency">
+              <option value="USD" selected>USD — US Dollar ($)</option>
+              <option value="EUR">EUR — Euro (€)</option>
+              <option value="GBP">GBP — British Pound (£)</option>
+              <option value="NGN">NGN — Nigerian Naira (₦)</option>
+              <option value="GHS">GHS — Ghanaian Cedi (GH₵)</option>
+              <option value="KES">KES — Kenyan Shilling (KSh)</option>
+              <option value="ZAR">ZAR — South African Rand (R)</option>
+              <option value="CAD">CAD — Canadian Dollar (CA$)</option>
+              <option value="AUD">AUD — Australian Dollar (A$)</option>
+              <option value="INR">INR — Indian Rupee (₹)</option>
+              <option value="JPY">JPY — Japanese Yen (¥)</option>
+              <option value="CNY">CNY — Chinese Yuan (¥)</option>
+              <option value="BRL">BRL — Brazilian Real (R$)</option>
+              <option value="AED">AED — UAE Dirham (د.إ)</option>
+              <option value="CHF">CHF — Swiss Franc (Fr)</option>
+              <option value="SEK">SEK — Swedish Krona (kr)</option>
+              <option value="PHP">PHP — Philippine Peso (₱)</option>
+              <option value="IDR">IDR — Indonesian Rupiah (Rp)</option>
+            </select>
+          </label>
+        </div>
+        <label>Category
+          <select name="category">
+            <option value="electronics">Electronics</option>
+            <option value="furniture">Furniture</option>
+            <option value="clothing">Clothing</option>
+            <option value="home">Home &amp; garden</option>
+            <option value="books">Books</option>
+            <option value="sports">Sports</option>
+            <option value="services">Services</option>
+            <option value="vehicles">Vehicles</option>
+            <option value="other" selected>Other</option>
+          </select>
+        </label>
+        <label>Location <span class="optional-label">optional</span><input name="location" maxlength="100" placeholder="City or neighbourhood"></label>
+        <label>Description<textarea name="description" maxlength="2000" rows="3" placeholder="Condition, details, pickup info..."></textarea></label>
+        <label>Photos <span class="optional-label">up to 8</span><input name="photo" type="file" accept="image/*" multiple></label>
+        <div id="listing-photo-preview" class="image-preview listing-photo-preview" hidden></div>
+        <button class="primary-button account-submit" type="submit">Publish listing <span>↗</span></button>
       </form>
     </dialog>
     <dialog id="story-create-dialog" class="account-dialog story-create-dialog">

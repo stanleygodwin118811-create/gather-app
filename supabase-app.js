@@ -31,9 +31,29 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   let editingCommunityId = null;
   let pendingCommunityKind = "page";
   let searchTerm = "";
-  let pendingImageData = "";
-  let pendingVideoFile = null;
-  let pendingVideoPreviewUrl = "";
+  let searchMembers = [];
+  let searchMembersRevision = 0;
+  let searchMembersTerm = "";
+  const viewHistory = [];
+  let navigatingHistory = false;
+  let friends = [];
+  let friendQuery = "";
+  let friendSearchResults = [];
+  let friendSearchRevision = 0;
+  let marketplaceListings = [];
+  let marketplaceQuery = "";
+  let marketplaceCategory = "all";
+  let marketplaceLoaded = false;
+  let pendingListingImageData = [];
+  let datingProfile = null;
+  let datingCandidates = [];
+  let datingRegion = "";
+  let datingLoaded = false;
+  let datingMatchesOnly = false;
+  let notifications = [];
+  let notificationsLoaded = false;
+  let notificationMarkTimer;
+  let pendingPostMedia = [];
   const pendingEditVideoFiles = new WeakMap();
   let pendingProfileImageData = "";
   let pendingCoverImageData = "";
@@ -133,15 +153,35 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       : 30;
   }
 
+  const commentReactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🎉", "🔥", "👏"];
+
+  function commentReactionSummary(comment) {
+    const counts = new Map();
+    (comment.reactions || []).forEach((reaction) => {
+      const entry = counts.get(reaction.emoji) || { emoji: reaction.emoji, count: 0, mine: false };
+      entry.count += 1;
+      if (authUser && reaction.user_id === authUser.id) entry.mine = true;
+      counts.set(reaction.emoji, entry);
+    });
+    return [...counts.values()];
+  }
+
   function renderComment(comment, nested = false) {
     const name = comment.profiles?.display_name || "Gather member";
     const isOwner = authUser && comment.author_id === authUser.id;
     const replyButton = nested ? "" : `<button type="button" class="text-button" data-action="reply-comment">Reply</button>`;
     const ownerButtons = isOwner ? `<button type="button" class="text-button" data-action="edit-comment">Edit</button><button type="button" class="text-button" data-action="delete-comment">Delete</button>` : "";
     const replies = nested ? "" : (comment.replies || []).map((reply) => renderComment(reply, true)).join("");
+    const summary = commentReactionSummary(comment);
+    const chips = summary.map((entry) => `<button type="button" class="comment-reaction-chip ${entry.mine ? "mine" : ""}" data-action="toggle-reaction" data-emoji="${escapeHtml(entry.emoji)}" aria-label="React with ${escapeHtml(entry.emoji)}" aria-pressed="${entry.mine}">${escapeHtml(entry.emoji)}<span>${entry.count}</span></button>`).join("");
+    const picker = authUser
+      ? `<button type="button" class="text-button comment-react-toggle" data-action="open-reaction-picker" aria-label="React to ${escapeHtml(name)}'s comment" aria-expanded="false">☺ React</button>
+        <div class="comment-reaction-picker" hidden>${commentReactionEmojis.map((emoji) => `<button type="button" data-action="toggle-reaction" data-emoji="${escapeHtml(emoji)}" aria-label="React with ${escapeHtml(emoji)}">${emoji}</button>`).join("")}</div>`
+      : "";
     return `<div class="comment-item ${nested ? "comment-reply" : ""}" data-comment-id="${escapeHtml(comment.id)}">
       ${avatar(name, comment.author_id, comment.profiles?.avatar_url)}<div class="comment-bubble"><strong><button class="profile-link" type="button" data-user-profile-id="${escapeHtml(comment.author_id)}">${escapeHtml(name)}</button></strong>${escapeHtml(comment.content)}</div>
-      ${replyButton || ownerButtons ? `<div class="comment-controls">${replyButton}${ownerButtons}</div>` : ""}
+      ${replyButton || ownerButtons || picker ? `<div class="comment-controls">${replyButton}${ownerButtons}${picker}</div>` : ""}
+      ${summary.length ? `<div class="comment-reactions" aria-label="Reactions">${chips}</div>` : ""}
       <form class="comment-edit-form" hidden><textarea name="edit-comment" maxlength="240" aria-label="Edit your comment">${escapeHtml(comment.content)}</textarea><div class="edit-actions"><button type="button" class="text-button" data-action="cancel-comment-edit">Cancel</button><button type="submit" class="primary-button">Save</button></div></form>
       ${nested ? "" : `<form class="comment-reply-form" hidden><textarea name="reply" maxlength="240" aria-label="Reply to ${escapeHtml(name)}" placeholder="Write a reply..."></textarea><div class="edit-actions"><button type="button" class="text-button" data-action="cancel-comment-reply">Cancel</button><button type="submit" class="primary-button">Reply</button></div></form>`}
       ${replies ? `<div class="comment-replies">${replies}</div>` : ""}
@@ -162,13 +202,28 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     return `<div class="owner-controls">${repostControl}<button type="button" data-action="archive-post">Archive</button><button type="button" data-action="move-to-bin">Move to bin</button></div>`;
   }
 
+  function renderPostMedia(post, authorName) {
+    const rawUrls = Array.isArray(post.image_urls) && post.image_urls.length
+      ? post.image_urls
+      : post.image_url ? [post.image_url] : [];
+    const urls = rawUrls.map((url) => safeImageUrl(url)).filter(Boolean);
+    if (!urls.length) return "";
+    const items = urls.map((url) => {
+      const isVideo = /\.(mp4|webm)(\?|$)/i.test(url) || (post.media_type === "video" && urls.length === 1);
+      return isVideo
+        ? `<div class="post-media-item post-video"><video src="${escapeHtml(url)}" controls preload="metadata" playsinline aria-label="Video shared by ${escapeHtml(authorName)}"></video></div>`
+        : `<div class="post-media-item uploaded-image"><img src="${escapeHtml(url)}" alt="Photo shared by ${escapeHtml(authorName)}" loading="lazy"></div>`;
+    }).join("");
+    return `<div class="post-media post-media-count-${Math.min(urls.length, 4)}" data-media-count="${urls.length}">${items}</div>`;
+  }
+
   function renderPost(post, context = "feed") {
     const isOwner = authUser && post.author_id === authUser.id;
     const sourceAuthorName = post.original_author_name || post.author_name;
     const sourceAuthorId = post.original_author_id || post.author_id;
     const sourceAvatar = post.original_author_avatar_url || post.author_avatar_url;
     const sourceCreatedAt = post.original_created_at || post.created_at;
-    const imageUrl = safeImageUrl(post.image_url);
+    const media = renderPostMedia(post, sourceAuthorName);
     const likes = post.likes.length;
     const commentMarkup = post.comments.map((comment) => renderComment(comment)).join("");
     const commentCount = post.comment_count ?? totalCommentCount(post.comments);
@@ -178,20 +233,15 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const retentionNote = managed
       ? `<p class="post-retention-note">Permanently deleted in ${daysRemaining} ${daysRemaining === 1 ? "day" : "days"}.</p>`
       : "";
-    const image = imageUrl
-      ? post.media_type === "video"
-        ? `<div class="post-image post-video"><video src="${escapeHtml(imageUrl)}" controls preload="metadata" playsinline aria-label="Video shared by ${escapeHtml(sourceAuthorName)}"></video></div>`
-        : `<div class="post-image uploaded-image"><img src="${escapeHtml(imageUrl)}" alt="Photo shared by ${escapeHtml(sourceAuthorName)}"></div>`
-      : "";
     return `<article class="post-card card" data-post-id="${escapeHtml(post.id)}">
       ${post.repost_of ? `<div class="repost-banner">${avatar(post.author_name, post.author_id, post.author_avatar_url)}<strong>${escapeHtml(post.author_name)}</strong> reposted</div>` : ""}
       <header class="post-header">${avatar(sourceAuthorName, sourceAuthorId, sourceAvatar)}<div><button class="post-author profile-link" type="button" data-user-profile-id="${escapeHtml(sourceAuthorId)}">${escapeHtml(sourceAuthorName)}</button><div class="post-meta">${escapeHtml(relativeTime(sourceCreatedAt))} <span>·</span> ♧</div></div>
       ${postOwnerControls(post, context, isOwner)}</header>
-      <p class="post-copy">${escapeHtml(post.content)}</p>${image}${retentionNote}
+      <p class="post-copy">${escapeHtml(post.content)}</p>${media}${retentionNote}
       <form class="post-edit-form" hidden>
         <textarea name="edit-text" maxlength="5000" aria-label="Edit your post">${escapeHtml(post.content)}</textarea>
         <div class="edit-image-preview"></div>
-        <div class="edit-image-row">${post.image_url ? `<button type="button" class="text-button" data-action="remove-image">Remove media</button>` : ""}<label class="text-button">Change photo or video<input type="file" name="edit-image" accept="image/*,video/mp4,video/webm" class="visually-hidden"></label></div>
+        <div class="edit-image-row">${(Array.isArray(post.image_urls) && post.image_urls.length) || post.image_url ? `<button type="button" class="text-button" data-action="remove-image">Remove media</button>` : ""}<label class="text-button">Change photo or video<input type="file" name="edit-image" accept="image/*,video/mp4,video/webm" class="visually-hidden"></label></div>
         <div class="edit-actions"><button type="button" class="text-button" data-action="cancel-edit">Cancel</button><button type="submit" class="primary-button">Save edit</button></div>
       </form>
       <div class="post-stats"><span class="reaction-summary">${likes ? `<span class="reaction-dot">♥</span>${likes} ${likes === 1 ? "little love" : "little loves"}` : "Be the first to react"}</span><span>${commentCount} comments&nbsp;&nbsp;·&nbsp;&nbsp;${repostCount} reposts</span></div>
@@ -230,6 +280,15 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
 
   function totalCommentCount(comments) {
     return comments.reduce((total, comment) => total + 1 + totalCommentCount(comment.replies || []), 0);
+  }
+
+  function findCommentById(comments, commentId) {
+    for (const comment of comments) {
+      if (comment.id === commentId) return comment;
+      const reply = findCommentById(comment.replies || [], commentId);
+      if (reply) return reply;
+    }
+    return null;
   }
 
   function renderSettingsPage() {
@@ -328,6 +387,216 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (activeStoriesFor(userId).length) document.querySelector("#story-viewer-dialog").showModal();
   }
 
+  function searchMembersHtml() {
+    if (!searchTerm.trim()) return "";
+    if (!authUser) return `<p class="search-empty">Sign in to find and add Gather members.</p>`;
+    if (searchMembersTerm !== searchTerm.trim()) return `<p class="search-empty">Searching members…</p>`;
+    if (!searchMembers.length) return `<p class="search-empty">No members match “${escapeHtml(searchTerm)}”.</p>`;
+    return `<div class="search-people-grid">${searchMembers.map((person) => {
+      const state = friendStateFor(person.id);
+      return `<article class="friend-card card" data-search-user-id="${escapeHtml(person.id)}">
+        ${avatar(person.display_name, person.id, person.avatar_url)}
+        <div class="friend-info"><strong>${escapeHtml(person.display_name)}</strong><small>Gather member</small>
+          <div class="friend-actions">
+            <button class="secondary-button" type="button" data-action="search-member-profile" data-user-id="${escapeHtml(person.id)}">View profile</button>
+            ${friendActionButton(person.id, state)}
+          </div>
+        </div>
+      </article>`;
+    }).join("")}</div>`;
+  }
+
+  function searchPostsHtml() {
+    const query = searchTerm.trim().toLowerCase();
+    if (!query) return "";
+    const matches = posts.filter(isActivePost).filter((post) =>
+      `${post.author_name} ${post.original_author_name || ""} ${post.content} ${commentText(post.comments)}`.toLowerCase().includes(query));
+    if (!matches.length) return `<p class="search-empty">No posts match “${escapeHtml(searchTerm)}”.</p>`;
+    return `<div class="search-posts">${matches.map((post) => renderPost(post)).join("")}</div>`;
+  }
+
+  function searchLandingHtml() {
+    const NewsUI = window.GatherNewsUI;
+    const items = window.GatherNews?.getItems() || [];
+    if (!NewsUI) return "";
+    const topics = window.GatherNews?.trendingTopics(items) || [];
+    const stories = [...items].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 12);
+    return `
+      <section class="search-section">
+        <h2>Trending topics</h2>
+        <div class="news-trending-row">${topics.slice(0, 8).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div>
+      </section>
+      <section class="search-section">
+        <h2>Latest headlines</h2>
+        <div class="search-news-grid">${stories.map((item) => NewsUI.newsCard(item)).join("") || `<p class="search-empty">No headlines right now.</p>`}</div>
+      </section>
+      <section class="search-section">
+        <h2>Find people</h2>
+        <p class="search-empty">Type a name in the search box above to find Gather members and add them as friends.</p>
+      </section>
+    `;
+  }
+
+  function renderSearchResults(root) {
+    const query = searchTerm.trim();
+    if (!query) {
+      root.innerHTML = searchLandingHtml();
+      return;
+    }
+    const newsHtml = window.GatherNewsUI?.newsSearchHtml ? window.GatherNewsUI.newsSearchHtml(query) : "";
+    root.innerHTML = `
+      <div class="search-results-heading">
+        <div><h2 class="search-results-title">Results for “${escapeHtml(query)}”</h2></div>
+        <button class="secondary-button" type="button" data-action="clear-search">Clear search</button>
+      </div>
+      <section class="search-section">
+        <h2>World news <span>${window.GatherNews ? window.GatherNews.search(query).length : 0}</span></h2>
+        ${newsHtml}
+      </section>
+      <section class="search-section">
+        <h2>People <span>${searchMembersTerm === query ? searchMembers.length : 0}</span></h2>
+        ${searchMembersHtml()}
+      </section>
+      <section class="search-section">
+        <h2>Posts</h2>
+        ${authUser ? searchPostsHtml() : `<p class="search-empty">Sign in to search posts from your people.</p>`}
+      </section>
+    `;
+  }
+
+  function renderSearchPage() {
+    const page = document.querySelector("#search-page");
+    if (!page) return;
+    const query = searchTerm.trim();
+    document.querySelector("#search-page-title").textContent = query ? `Results for “${query}”` : "Search Gather";
+    document.querySelector("#search-page-subtitle").textContent = query
+      ? "World news, people and posts that match your search."
+      : "World headlines, people and posts — all in one place.";
+    const results = document.querySelector("#search-results");
+    if (results) renderSearchResults(results);
+  }
+
+  function currentRoute() {
+    return { view: activeView, filter: activeFilter, search: searchTerm, profileId: activeView === "profile" ? viewedProfileUserId || authUser?.id || null : null };
+  }
+
+  function updateBackButton() {
+    const button = document.querySelector("#back-button");
+    const visible = activeView !== "feed";
+    if (button) button.hidden = !visible;
+    document.body.classList.toggle("back-visible", visible);
+  }
+
+  // Remember where we came from so the back arrow can step through views.
+  function rememberRoute(previous) {
+    if (navigatingHistory || !previous) return;
+    if (previous.view === activeView && previous.search === searchTerm) return;
+    viewHistory.push(previous);
+    if (viewHistory.length > 40) viewHistory.shift();
+  }
+
+  function restoreRoute(route) {
+    navigatingHistory = true;
+    activeView = route.view || "feed";
+    activeFilter = route.filter || (activeView === "saved" ? "saved" : "all");
+    searchTerm = route.search || "";
+    const input = document.querySelector("#search-input");
+    if (input) input.value = searchTerm;
+    if (activeView === "profile") {
+      const profileId = route.profileId || authUser?.id || null;
+      viewedProfileUserId = profileId;
+      if (profileId === authUser?.id) viewedProfile = profile;
+      profilePosts = [];
+      if (profileId && profileId !== authUser?.id) void loadProfileView(profileId);
+      else if (profileId) void loadProfilePosts(profileId);
+    }
+    if (activeView === "search" && searchTerm.length >= 2) void searchGatherMembers(searchTerm);
+    document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
+    renderFeed();
+    navigatingHistory = false;
+  }
+
+  async function loadProfileView(userId) {
+    try {
+      const data = await loadProfileData(userId);
+      if (!data || activeView !== "profile" || viewedProfileUserId !== userId) return;
+      viewedProfile = data;
+      renderFeed();
+    } catch (error) {
+      showError("Couldn't open this member's profile.", error);
+    }
+  }
+
+  function goBack() {
+    const previous = viewHistory.pop();
+    if (previous) {
+      restoreRoute(previous);
+      return;
+    }
+    activeView = "feed";
+    activeFilter = "all";
+    searchTerm = "";
+    const input = document.querySelector("#search-input");
+    if (input) input.value = "";
+    document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
+    renderFeed();
+  }
+
+  // Smart navigation: remembers the current route, then moves to the new view.
+  function navigateTo(view, { filter = null, search = null, profileId = null, remember = true } = {}) {
+    const previous = currentRoute();
+    if (remember) rememberRoute(previous);
+    const nextFilter = filter ?? (view === "saved" ? "saved" : "all");
+    const nextSearch = search ?? "";
+    activeView = view;
+    activeFilter = nextFilter;
+    searchTerm = nextSearch;
+    const input = document.querySelector("#search-input");
+    if (input) input.value = nextSearch;
+    if (view === "profile") {
+      viewedProfileUserId = profileId || authUser?.id || null;
+      viewedProfile = viewedProfileUserId === authUser?.id ? profile : null;
+      profilePosts = [];
+      if (viewedProfileUserId && viewedProfileUserId !== authUser?.id) void loadProfileView(viewedProfileUserId);
+      else if (viewedProfileUserId) void loadProfilePosts(viewedProfileUserId);
+    }
+    if (view === "communities") {
+      activeCommunityId = null;
+      activeCommunityRolesOpen = false;
+      communityRoleCandidates = [];
+    }
+    if (view === "search" && nextSearch.length >= 2) void searchGatherMembers(nextSearch);
+    document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
+    document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
+    renderFeed();
+  }
+
+  async function searchGatherMembers(query) {
+    const revision = ++searchMembersRevision;
+    const term = query.trim();
+    if (!authUser || term.length < 2) {
+      searchMembers = [];
+      searchMembersTerm = term;
+      if (activeView === "search") renderFeed();
+      return;
+    }
+    const { data, error } = await client.rpc("search_gather_members", { p_query: term });
+    if (revision !== searchMembersRevision) return;
+    if (error) {
+      console.warn("Couldn't search Gather members.", error);
+      searchMembers = [];
+    } else {
+      searchMembers = data || [];
+    }
+    searchMembersTerm = term;
+    if (activeView === "search" && searchTerm.trim() === term) renderFeed();
+  }
+
+  // Refresh the search screen when new headlines arrive (highlight + results).
+  window.GatherNews?.subscribe(() => {
+    if (activeView === "search") renderSearchPage();
+  });
+
   function renderFeed() {
     renderStories();
     if (activeView === "profile") {
@@ -341,41 +610,61 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (!authUser) {
       feed.innerHTML = `<div class="empty-state"><div class="empty-icon">✿</div><strong>Sign in to join in</strong>Create an account or sign in to see the shared feed and post with your people.</div>`;
     } else if (!filtered.length) {
-      const message = searchTerm ? "Try another search to find a moment." :
-        activeView === "saved" || activeFilter === "saved" ? "Save a post and it will be waiting here." : "Be the first to share a little moment.";
+      const message = activeView === "saved" || activeFilter === "saved" ? "Save a post and it will be waiting here." : "Be the first to share a little moment.";
       feed.innerHTML = `<div class="empty-state"><div class="empty-icon">✿</div><strong>It's a little quiet here</strong>${message}</div>`;
     } else {
       feed.innerHTML = filtered.map((post) => renderPost(post)).join("");
     }
+    const isSearchView = activeView === "search";
     document.querySelector("#saved-count").textContent = posts.filter((post) => isActivePost(post) && post.saved).length;
-    document.querySelector("#feed-heading").textContent = searchTerm ? "Search results" :
-      activeView === "saved" || activeFilter === "saved" ? "Saved for later" :
+    document.querySelector("#feed-heading").textContent = activeView === "saved" || activeFilter === "saved" ? "Saved for later" :
       activeView === "friends" ? "Your people" : "From your people";
-    document.querySelector("#feed-subheading").textContent = searchTerm ? `Showing matches for “${searchTerm}”` :
-      activeView === "saved" || activeFilter === "saved" ? "The posts you've tucked away" :
+    document.querySelector("#feed-subheading").textContent = activeView === "saved" || activeFilter === "saved" ? "The posts you've tucked away" :
       "The latest little moments from your friends";
     const isProfileView = activeView === "profile";
     const isCommunitiesView = activeView === "communities";
     const isSettingsView = activeView === "settings";
     const isMessagesView = activeView === "messages";
-  const isGamesView = activeView === "games";
-    document.querySelector("#feed-page").hidden = isProfileView || isCommunitiesView || isSettingsView || isMessagesView || isGamesView;
+    const isGamesView = activeView === "games";
+    const isMarketplaceView = activeView === "marketplace";
+    const isDatingView = activeView === "dating";
+    const isFriendsView = activeView === "friends";
+    const isNotificationsView = activeView === "notifications";
+    const isFeedView = !isProfileView && !isCommunitiesView && !isSettingsView && !isMessagesView && !isGamesView && !isMarketplaceView && !isDatingView && !isFriendsView && !isNotificationsView && !isSearchView;
+    document.querySelector("#feed-page").hidden = !isFeedView;
+    document.querySelector("#search-page").hidden = !isSearchView;
+    if (isSearchView) renderSearchPage();
+    document.querySelector(".layout").classList.toggle("search-mode", isSearchView);
+    updateBackButton();
     document.querySelector("#profile-page").hidden = !isProfileView;
     document.querySelector("#communities-page").hidden = !isCommunitiesView;
     document.querySelector("#settings-page").hidden = !isSettingsView;
     document.querySelector("#messages-page").hidden = !isMessagesView;
-  document.querySelector("#games-page").hidden = !isGamesView;
+    document.querySelector("#games-page").hidden = !isGamesView;
+    document.querySelector("#marketplace-page").hidden = !isMarketplaceView;
+    document.querySelector("#dating-page").hidden = !isDatingView;
+    document.querySelector("#friends-page").hidden = !isFriendsView;
+    document.querySelector("#notifications-page").hidden = !isNotificationsView;
     document.querySelector(".layout").classList.toggle("profile-mode", isProfileView);
     document.querySelector(".layout").classList.toggle("communities-mode", isCommunitiesView);
     document.querySelector(".layout").classList.toggle("settings-mode", isSettingsView);
     document.querySelector(".layout").classList.toggle("messages-mode", isMessagesView);
-  document.querySelector(".layout").classList.toggle("games-mode", isGamesView);
+    document.querySelector(".layout").classList.toggle("games-mode", isGamesView);
+    document.querySelector(".layout").classList.toggle("marketplace-mode", isMarketplaceView);
+    document.querySelector(".layout").classList.toggle("dating-mode", isDatingView);
+    document.querySelector(".layout").classList.toggle("friends-mode", isFriendsView);
+    document.querySelector(".layout").classList.toggle("notifications-mode", isNotificationsView);
     if (isProfileView) renderProfilePage();
     if (isCommunitiesView) renderCommunities();
     if (isSettingsView) renderSettingsPage();
     if (isMessagesView) renderMessagesPage();
-  if (isGamesView) window.GatherGames?.render();
+    if (isGamesView) window.GatherGames?.render();
+    if (isFriendsView) { if (!friends.length) void loadFriends(); renderFriendsPage(); }
+    if (isMarketplaceView) { if (!marketplaceLoaded) void loadMarketplace(); renderMarketplacePage(); }
+    if (isDatingView) { if (!datingLoaded) void loadDating(); renderDatingPage(); }
+    if (isNotificationsView) { void loadNotifications({ markRead: true }); renderNotificationsPage(); }
     renderUnreadMessageBadge();
+    renderNotificationBadge();
     document.querySelectorAll("[data-view]").forEach((button) => {
       const selected = button.dataset.view === activeView;
       button.classList.toggle("active", selected);
@@ -404,9 +693,9 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const count = document.querySelector("#messages-count");
     const mobileCount = document.querySelector("#mobile-messages-count");
     count.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
-    mobileCount.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+    if (mobileCount) mobileCount.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
     count.hidden = unreadCount === 0 || !showBadges;
-    mobileCount.hidden = unreadCount === 0 || !showBadges;
+    if (mobileCount) mobileCount.hidden = unreadCount === 0 || !showBadges;
     document.querySelector("#messages-unread-badge").hidden = unreadCount === 0 || !showBadges;
     document.querySelector("#messages-button").setAttribute(
       "aria-label",
@@ -587,11 +876,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     messageSearchOpen = false;
     document.querySelector("#message-recipient-search").value = "";
     messageRecipientResults = [];
-    activeView = "messages";
-    activeFilter = "all";
-    searchTerm = "";
-    document.querySelector("#search-input").value = "";
-    renderFeed();
+    navigateTo("messages");
     await markMessagesRead(userId);
     document.querySelector("#message-compose-form")?.elements.body.focus();
   }
@@ -637,13 +922,9 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (userId === authUser.id) {
       viewedProfileUserId = userId;
       viewedProfile = profile;
-      activeView = "profile";
-      activeFilter = "all";
-      searchTerm = "";
       profilePosts = [];
-      document.querySelector("#search-input").value = "";
+      navigateTo("profile", { profileId: userId, remember: true });
       void loadProfilePosts(userId);
-      renderFeed();
       return;
     }
     try {
@@ -654,16 +935,672 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       }
       viewedProfile = data;
       viewedProfileUserId = userId;
-      activeView = "profile";
-      activeFilter = "all";
-      searchTerm = "";
       profilePosts = [];
-      document.querySelector("#search-input").value = "";
+      navigateTo("profile", { profileId: userId, remember: true });
       void loadProfilePosts(userId);
-      renderFeed();
     } catch (error) {
       showError("Couldn't open this member's profile.", error);
     }
+  }
+
+  // ---------- Friends ----------
+  async function loadFriends() {
+    if (!authUser) {
+      friends = [];
+      if (activeView === "friends") renderFriendsPage();
+      return;
+    }
+    const { data, error } = await client.rpc("list_friendships");
+    if (error) {
+      showError("Couldn't load your friends.", error);
+      return;
+    }
+    friends = data || [];
+    if (activeView === "friends") renderFriendsPage();
+    if (activeView === "profile") renderProfilePage();
+  }
+
+  function friendStateFor(userId) {
+    const row = friends.find((item) => item.other_id === userId);
+    if (!row) return "";
+    if (row.status === "accepted") return "friend";
+    return row.direction === "outgoing" ? "outgoing" : "incoming";
+  }
+
+  function friendActionButton(userId, state) {
+    if (state === "friend") return `<button class="secondary-button" type="button" data-action="friend-remove" data-user-id="${escapeHtml(userId)}">Remove friend</button>`;
+    if (state === "outgoing") return `<button class="secondary-button" type="button" data-action="friend-cancel" data-user-id="${escapeHtml(userId)}">Request sent · Cancel</button>`;
+    if (state === "incoming") return `<button class="primary-button" type="button" data-action="friend-accept" data-user-id="${escapeHtml(userId)}">Accept friend</button><button class="secondary-button" type="button" data-action="friend-decline" data-user-id="${escapeHtml(userId)}">Decline</button>`;
+    return `<button class="primary-button" type="button" data-action="friend-add" data-user-id="${escapeHtml(userId)}">＋ Add friend</button>`;
+  }
+
+  function renderFriendsPage() {
+    const root = document.querySelector("#friends-page");
+    if (!authUser) {
+      root.innerHTML = `<div class="friends-heading"><div><p class="eyebrow">YOUR PEOPLE</p><h1>Friends</h1><p>Add people you know and keep up with them on Gather.</p></div></div><div class="empty-state"><div class="empty-icon">♟</div><strong>Sign in to add friends</strong>Create an account or sign in to send and accept friend requests.<button class="primary-button" type="button" data-action="friends-sign-in">Sign in or create account</button></div>`;
+      return;
+    }
+    const accepted = friends.filter((item) => item.status === "accepted");
+    const incoming = friends.filter((item) => item.status === "pending" && item.direction === "incoming");
+    const outgoing = friends.filter((item) => item.status === "pending" && item.direction === "outgoing");
+    const card = (item, extraButtons = "") => `
+      <article class="friend-card card" data-friend-id="${escapeHtml(item.other_id)}">
+        ${avatar(item.other_name, item.other_id, item.avatar_url)}
+        <div class="friend-info"><strong>${escapeHtml(item.other_name || "Gather member")}</strong><small>${item.status === "accepted" ? "Friend" : item.direction === "incoming" ? "Wants to be friends" : "Friend request sent"}</small>
+          <div class="friend-actions">
+            <button class="secondary-button" type="button" data-action="friend-message" data-user-id="${escapeHtml(item.other_id)}">Message</button>
+            <button class="secondary-button" type="button" data-action="friend-profile" data-user-id="${escapeHtml(item.other_id)}">View profile</button>
+            ${extraButtons}
+          </div>
+        </div>
+      </article>`;
+    const results = friendSearchResults.length
+      ? friendSearchResults.map((person) => {
+        const state = friendStateFor(person.id);
+        return `<article class="friend-card card" data-search-user-id="${escapeHtml(person.id)}">
+          ${avatar(person.display_name, person.id, person.avatar_url)}
+          <div class="friend-info"><strong>${escapeHtml(person.display_name)}</strong><small>Gather member</small>
+            <div class="friend-actions">${friendActionButton(person.id, state)}</div>
+          </div>
+        </article>`;
+      }).join("")
+      : `<p class="friends-empty">${friendQuery.trim().length >= 2 ? "No members match that name." : "Search by name to find people to add."}</p>`;
+    root.innerHTML = `
+      <div class="friends-heading">
+        <div><p class="eyebrow">YOUR PEOPLE</p><h1>Friends</h1><p>Find people on Gather and add each other as friends.</p></div>
+      </div>
+      <div class="marketplace-toolbar">
+        <input id="friend-search-input" type="search" autocomplete="off" placeholder="Search members by name" aria-label="Search members by name" value="${escapeHtml(friendQuery)}">
+      </div>
+      <div class="friends-grid">${results}</div>
+      ${incoming.length ? `<h2 class="friends-section-title">Friend requests (${incoming.length})</h2><div class="friends-grid">${incoming.map((item) => card(item, `<button class="primary-button" type="button" data-action="friend-accept" data-user-id="${escapeHtml(item.other_id)}">Accept</button><button class="secondary-button" type="button" data-action="friend-decline" data-user-id="${escapeHtml(item.other_id)}">Decline</button>`)).join("")}</div>` : ""}
+      ${outgoing.length ? `<h2 class="friends-section-title">Sent requests</h2><div class="friends-grid">${outgoing.map((item) => card(item, `<button class="secondary-button" type="button" data-action="friend-cancel" data-user-id="${escapeHtml(item.other_id)}">Cancel</button>`)).join("")}</div>` : ""}
+      <h2 class="friends-section-title">Your friends (${accepted.length})</h2>
+      ${accepted.length ? `<div class="friends-grid">${accepted.map((item) => card(item, `<button class="secondary-button" type="button" data-action="friend-remove" data-user-id="${escapeHtml(item.other_id)}">Remove</button>`)).join("")}</div>` : `<p class="friends-empty">No friends yet. Search for someone above to send a friend request.</p>`}
+    `;
+  }
+
+  async function searchFriendMembers(query) {
+    const revision = ++friendSearchRevision;
+    friendSearchResults = [];
+    if (!authUser || query.trim().length < 2) {
+      renderFriendsPage();
+      return;
+    }
+    const { data, error } = await client.rpc("search_gather_members", { p_query: query.trim() });
+    if (revision !== friendSearchRevision) return;
+    if (error) {
+      showError("Couldn't search Gather members.", error);
+      renderFriendsPage();
+      return;
+    }
+    friendSearchResults = data || [];
+    renderFriendsPage();
+  }
+
+  async function handleFriendAction(button) {
+    const userId = button.dataset.userId;
+    if (!userId) return;
+    const action = button.dataset.action;
+    try {
+      if (action === "friend-message") {
+        const person = friends.find((item) => item.other_id === userId);
+        void openMessageConversation(userId, person ? { id: person.other_id, display_name: person.other_name, avatar_url: person.avatar_url } : null);
+        return;
+      }
+      if (action === "friend-profile") {
+        void openMemberProfile(userId);
+        return;
+      }
+      let result;
+      if (action === "friend-add") result = await client.rpc("send_friend_request", { p_user_id: userId });
+      else if (action === "friend-accept") result = await client.rpc("respond_friend_request", { p_user_id: userId, p_accept: true });
+      else if (action === "friend-decline") result = await client.rpc("respond_friend_request", { p_user_id: userId, p_accept: false });
+      else if (action === "friend-cancel" || action === "friend-remove") result = await client.rpc("remove_friend", { p_user_id: userId });
+      else return;
+      if (result.error) {
+        showError("That friend change couldn't be saved.", result.error);
+        return;
+      }
+      await loadFriends();
+      if (activeView === "profile") renderProfilePage();
+      if (activeView === "friends") renderFriendsPage();
+      showToast(action === "friend-add" ? "Friend request sent." : action === "friend-accept" ? "You're now friends." : action === "friend-decline" ? "Friend request declined." : action === "friend-cancel" ? "Friend request cancelled." : "Friend removed.");
+    } catch (error) {
+      showError("That friend change couldn't be saved.", error);
+    }
+  }
+
+  // ---------- Marketplace ----------
+  async function loadMarketplace() {
+    if (!authUser) {
+      marketplaceListings = [];
+      marketplaceLoaded = true;
+      if (activeView === "marketplace") renderMarketplacePage();
+      return;
+    }
+    const { data, error } = await client.from("marketplace_listings")
+      .select("id, seller_id, title, description, price, currency, category, location, image_url, image_urls, status, created_at")
+      .in("status", ["active", "sold"])
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) {
+      showError("Couldn't load Marketplace listings.", error);
+      return;
+    }
+    const rows = data || [];
+    const sellerIds = [...new Set(rows.map((row) => row.seller_id))];
+    const sellers = new Map();
+    if (sellerIds.length) {
+      const sellerResult = await client.from("profiles")
+        .select("id, display_name, avatar_url")
+        .in("id", sellerIds);
+      (sellerResult.data || []).forEach((person) => sellers.set(person.id, person));
+    }
+    marketplaceListings = rows.map((row) => ({ ...row, seller: sellers.get(row.seller_id) || null }));
+    marketplaceLoaded = true;
+    if (activeView === "marketplace") renderMarketplacePage();
+  }
+
+  function marketplaceCategoryLabel(value) {
+    return { electronics: "Electronics", furniture: "Furniture", clothing: "Clothing", home: "Home & garden", books: "Books", sports: "Sports", services: "Services", vehicles: "Vehicles", other: "Other" }[value] || "Other";
+  }
+
+  const marketplaceCurrencies = {
+    USD: { symbol: "$", decimals: 2 }, EUR: { symbol: "€", decimals: 2 }, GBP: { symbol: "£", decimals: 2 },
+    NGN: { symbol: "₦", decimals: 2 }, GHS: { symbol: "GH₵", decimals: 2 }, KES: { symbol: "KSh", decimals: 2 },
+    ZAR: { symbol: "R", decimals: 2 }, CAD: { symbol: "CA$", decimals: 2 }, AUD: { symbol: "A$", decimals: 2 },
+    INR: { symbol: "₹", decimals: 2 }, JPY: { symbol: "¥", decimals: 0 }, CNY: { symbol: "¥", decimals: 2 },
+    BRL: { symbol: "R$", decimals: 2 }, AED: { symbol: "AED ", decimals: 2 }, CHF: { symbol: "CHF ", decimals: 2 },
+    SEK: { symbol: "kr ", decimals: 2 }, PHP: { symbol: "₱", decimals: 2 }, IDR: { symbol: "Rp ", decimals: 0 },
+  };
+
+  function formatListingPrice(price, currency) {
+    if (price == null || price === "") return "Free / make offer";
+    const code = marketplaceCurrencies[currency] ? currency : "USD";
+    const { symbol, decimals } = marketplaceCurrencies[code];
+    const value = Number(price);
+    if (!Number.isFinite(value)) return `${code} ${price}`;
+    const formatted = value.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    return `${symbol}${formatted}`;
+  }
+
+  function listingPhotos(item) {
+    const urls = Array.isArray(item.image_urls) ? item.image_urls.map((url) => safeImageUrl(url)).filter(Boolean) : [];
+    if (!urls.length) {
+      const single = safeImageUrl(item.image_url);
+      if (single) urls.push(single);
+    }
+    return urls;
+  }
+
+  function renderMarketplacePage() {
+    const root = document.querySelector("#marketplace-page");
+    if (!authUser) {
+      root.innerHTML = `<div class="marketplace-heading"><div><p class="eyebrow">BUY &amp; SELL</p><h1>Marketplace</h1><p>Buy and sell things with people nearby.</p></div></div><div class="empty-state"><div class="empty-icon">▧</div><strong>Sign in to explore Marketplace</strong>Create an account or sign in to browse and post listings.<button class="primary-button" type="button" data-action="marketplace-sign-in">Sign in or create account</button></div>`;
+      return;
+    }
+    const query = marketplaceQuery.trim().toLowerCase();
+    const visible = marketplaceListings.filter((item) => {
+      if (marketplaceCategory !== "all" && item.category !== marketplaceCategory) return false;
+      if (!query) return true;
+      return `${item.title} ${item.description || ""} ${item.location || ""} ${item.seller?.display_name || ""}`.toLowerCase().includes(query);
+    });
+    const cards = visible.map((item) => {
+      const isSeller = item.seller_id === authUser.id;
+      const photos = listingPhotos(item);
+      return `<article class="listing-card card" data-listing-id="${escapeHtml(item.id)}">
+        <div class="listing-photo">${photos[0] ? `<img src="${escapeHtml(photos[0])}" alt="">` : "▧"}${photos.length > 1 ? `<span class="listing-photo-count">${photos.length} photos</span>` : ""}</div>
+        <div class="listing-body">
+          ${item.status === "sold" ? `<span class="listing-sold-badge">SOLD</span>` : ""}
+          <h2>${escapeHtml(item.title)}</h2>
+          <span class="listing-price ${item.status === "sold" ? "sold" : ""}">${formatListingPrice(item.price, item.currency)}</span>
+          <span class="listing-meta">${escapeHtml(marketplaceCategoryLabel(item.category))}${item.location ? ` · ${escapeHtml(item.location)}` : ""}${item.seller?.display_name ? ` · by ${escapeHtml(item.seller.display_name)}` : ""}</span>
+          ${photos.length > 1 ? `<div class="listing-gallery">${photos.map((photo) => `<img src="${escapeHtml(photo)}" alt="">`).join("")}</div>` : ""}
+          ${item.description ? `<p class="listing-description">${escapeHtml(item.description)}</p>` : ""}
+          <div class="listing-actions">
+            ${isSeller ? `<button class="secondary-button" type="button" data-action="listing-toggle" data-listing-id="${escapeHtml(item.id)}">${item.status === "sold" ? "Mark available" : "Mark sold"}</button>` : `<button class="primary-button" type="button" data-action="listing-message" data-seller-id="${escapeHtml(item.seller_id)}">Message seller</button>`}
+          </div>
+        </div>
+      </article>`;
+    }).join("");
+    root.innerHTML = `
+      <div class="marketplace-heading">
+        <div><p class="eyebrow">BUY &amp; SELL</p><h1>Marketplace</h1><p>Buy and sell things with people nearby.</p></div>
+        <button class="primary-button" type="button" data-action="listing-create">＋ Sell something</button>
+      </div>
+      <div class="marketplace-toolbar">
+        <input id="marketplace-search-input" type="search" autocomplete="off" placeholder="Search Marketplace" aria-label="Search Marketplace" value="${escapeHtml(marketplaceQuery)}">
+        <select id="marketplace-category-filter" aria-label="Category">
+          <option value="all" ${marketplaceCategory === "all" ? "selected" : ""}>All categories</option>
+          ${["electronics", "furniture", "clothing", "home", "books", "sports", "services", "vehicles", "other"].map((value) => `<option value="${value}" ${marketplaceCategory === value ? "selected" : ""}>${marketplaceCategoryLabel(value)}</option>`).join("")}
+        </select>
+      </div>
+      ${visible.length ? `<div class="marketplace-grid">${cards}</div>` : `<div class="empty-state"><div class="empty-icon">▧</div><strong>No listings yet</strong>${marketplaceListings.length ? "Try another search or category." : "Be the first to list something for sale."}</div>`}
+    `;
+    const searchInput = root.querySelector("#marketplace-search-input");
+    if (searchInput && document.activeElement !== searchInput) {
+      searchInput.addEventListener("input", (event) => {
+        const position = event.target.selectionStart;
+        marketplaceQuery = event.target.value;
+        renderMarketplacePage();
+        const next = document.querySelector("#marketplace-search-input");
+        if (next) { next.focus(); if (position != null) next.setSelectionRange(position, position); }
+      });
+    }
+  }
+
+  function renderListingPhotoPreview() {
+    const preview = document.querySelector("#listing-photo-preview");
+    preview.hidden = !pendingListingImageData.length;
+    preview.innerHTML = pendingListingImageData.length
+      ? `<div class="listing-photo-grid">${pendingListingImageData.map((data, index) => `<div class="listing-photo-item"><img src="${escapeHtml(data)}" alt="Listing photo ${index + 1}"><button type="button" class="remove-listing-photo" data-index="${index}" aria-label="Remove photo ${index + 1}">×</button>${index === 0 ? `<span class="listing-photo-main">COVER</span>` : ""}</div>`).join("")}</div>`
+      : "";
+  }
+
+  function openListingDialog() {
+    if (!authUser) {
+      openAccountDialog();
+      showToast("Sign in to list something for sale.");
+      return;
+    }
+    const form = document.querySelector("#listing-form");
+    form.reset();
+    pendingListingImageData = [];
+    renderListingPhotoPreview();
+    document.querySelector("#listing-dialog").showModal();
+  }
+
+  async function submitListingForm(event) {
+    event.preventDefault();
+    if (!authUser) return;
+    const form = event.currentTarget;
+    const title = form.elements.title.value.trim();
+    if (!title) {
+      showToast("Add a title for your listing.");
+      return;
+    }
+    const priceValue = form.elements.price.value.trim();
+    const uploadedUrls = [];
+    try {
+      for (const data of pendingListingImageData) uploadedUrls.push(await uploadPhoto(data));
+      const { error } = await client.rpc("create_marketplace_listing", {
+        p_title: title,
+        p_description: form.elements.description.value.trim(),
+        p_price: priceValue === "" ? null : Number(priceValue),
+        p_currency: form.elements.currency?.value || "USD",
+        p_category: form.elements.category.value,
+        p_location: form.elements.location.value.trim(),
+        p_image_urls: uploadedUrls,
+      });
+      if (error) {
+        for (const url of uploadedUrls) await removeStoredPhoto(url);
+        showError("Couldn't publish your listing.", error);
+        return;
+      }
+      form.reset();
+      pendingListingImageData = [];
+      renderListingPhotoPreview();
+      document.querySelector("#listing-dialog").close();
+      await loadMarketplace();
+      renderMarketplacePage();
+      showToast("Your listing is live on Marketplace.");
+    } catch (error) {
+      for (const url of uploadedUrls) await removeStoredPhoto(url);
+      showError("Couldn't publish your listing.", error);
+    }
+  }
+
+  async function handleMarketplaceAction(button) {
+    const action = button.dataset.action;
+    if (action === "marketplace-sign-in") { openAccountDialog(); return; }
+    if (action === "listing-create") { openListingDialog(); return; }
+    if (action === "listing-message") {
+      const sellerId = button.dataset.sellerId;
+      if (sellerId) void openMessageConversation(sellerId, marketplaceListings.find((item) => item.seller_id === sellerId)?.seller || null);
+      return;
+    }
+    if (action === "listing-toggle") {
+      const listing = marketplaceListings.find((item) => item.id === button.dataset.listingId);
+      if (!listing) return;
+      const nextStatus = listing.status === "sold" ? "active" : "sold";
+      const { error } = await client.rpc("update_marketplace_listing_status", {
+        p_listing_id: listing.id,
+        p_status: nextStatus,
+      });
+      if (error) { showError("Couldn't update your listing.", error); return; }
+      listing.status = nextStatus;
+      renderMarketplacePage();
+      showToast(nextStatus === "sold" ? "Marked as sold." : "Listing is available again.");
+    }
+  }
+
+  // ---------- Dating ----------
+  async function loadDating() {
+    datingLoaded = true;
+    if (!authUser) {
+      datingProfile = null;
+      datingCandidates = [];
+      if (activeView === "dating") renderDatingPage();
+      return;
+    }
+    const profileResult = await client.rpc("get_my_dating_profile");
+    if (profileResult.error) showError("Couldn't load your dating profile.", profileResult.error);
+    const row = Array.isArray(profileResult.data) ? profileResult.data[0] : profileResult.data;
+    datingProfile = row || null;
+    if (!datingRegion) datingRegion = profile?.state_location || profile?.home_location || datingProfile?.region || "";
+    if (datingProfile?.is_active) await loadDatingCandidates();
+    else datingCandidates = [];
+    if (activeView === "dating") renderDatingPage();
+  }
+
+  async function loadDatingCandidates() {
+    const { data, error } = await client.rpc("list_dating_candidates", { p_region: datingRegion.trim() || null });
+    if (error) {
+      showError("Couldn't load people near you.", error);
+      datingCandidates = [];
+      return;
+    }
+    datingCandidates = data || [];
+  }
+
+  function renderDatingPage() {
+    const root = document.querySelector("#dating-page");
+    if (!authUser) {
+      root.innerHTML = `<div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>Meet people around your region who are looking for someone too.</p></div></div><div class="empty-state"><div class="empty-icon">♡</div><strong>Sign in to join dating</strong>Create an account or sign in to set up your dating profile.<button class="primary-button" type="button" data-action="dating-sign-in">Sign in or create account</button></div>`;
+      return;
+    }
+    const active = Boolean(datingProfile?.is_active);
+    const profileForm = `
+      <section class="dating-intro card">
+        <h2>${active ? "Your dating profile" : "Join Gather Dating"}
+        </h2>
+        <p>${active ? "You're visible to other members looking for someone near your region. Update your details anytime." : "Turn on dating to be discovered by people around your region and to see who's nearby. Only members who have joined dating can see each other."}</p>
+        <form id="dating-profile-form" class="dating-form">
+          <div class="dating-form-row">
+            <label>I am
+              <select name="gender">
+                <option value="woman" ${datingProfile?.gender === "woman" ? "selected" : ""}>A woman</option>
+                <option value="man" ${datingProfile?.gender === "man" ? "selected" : ""}>A man</option>
+                <option value="nonbinary" ${datingProfile?.gender === "nonbinary" ? "selected" : ""}>Non-binary</option>
+                <option value="prefer_not_to_say" ${!datingProfile || datingProfile.gender === "prefer_not_to_say" ? "selected" : ""}>Prefer not to say</option>
+              </select>
+            </label>
+            <label>Looking for
+              <select name="seeking">
+                <option value="everyone" ${!datingProfile || datingProfile.seeking === "everyone" ? "selected" : ""}>Everyone</option>
+                <option value="women" ${datingProfile?.seeking === "women" ? "selected" : ""}>Women</option>
+                <option value="men" ${datingProfile?.seeking === "men" ? "selected" : ""}>Men</option>
+              </select>
+            </label>
+          </div>
+          <div class="dating-form-row">
+            <label>Minimum age<input name="age_min" type="number" min="18" max="120" value="${datingProfile?.age_min || 18}"></label>
+            <label>Maximum age<input name="age_max" type="number" min="18" max="120" value="${datingProfile?.age_max || 99}"></label>
+          </div>
+          <label>Your region<input name="region" maxlength="100" placeholder="State, province, or region" value="${escapeHtml(datingRegion)}"></label>
+          <label>About you and what you're looking for<textarea name="looking_for" maxlength="300" rows="3" placeholder="A little bit about you">${escapeHtml(datingProfile?.looking_for || "")}</textarea></label>
+          <div class="dating-form-actions">
+            <button class="primary-button" type="submit">${active ? "Save profile" : "Join dating"}</button>
+            ${active ? `<button class="secondary-button" type="button" data-action="dating-leave">Leave dating</button>` : ""}
+          </div>
+        </form>
+      </section>`;
+    if (!active) {
+      root.innerHTML = `<div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>Meet people around your region who are looking for someone too.</p></div></div>${profileForm}`;
+      return;
+    }
+    const query = datingRegion.trim().toLowerCase();
+    const visible = datingCandidates.filter((person) => {
+      if (datingMatchesOnly && !person.is_match) return false;
+      if (!query) return true;
+      return `${person.state_location || ""} ${person.home_location || ""}`.toLowerCase().includes(query);
+    });
+    const cards = visible.map((person) => {
+      const tags = (person.interest_tags || []).map((tag) => `<span class="dating-tag ${(person.shared_interests || []).includes(tag) ? "shared" : ""}">${escapeHtml(tag)}</span>`).join("");
+      return `<article class="dating-card card" data-dating-user-id="${escapeHtml(person.id)}">
+        <div class="dating-card-top">${avatar(person.display_name, person.id, person.avatar_url)}<div><h2>${escapeHtml(person.display_name)}</h2><span class="dating-card-meta">${[person.age ? `${person.age} yrs` : "", person.home_location || "", person.state_location || ""].filter(Boolean).map(escapeHtml).join(" · ") || "Location not shared"}</span></div></div>
+        ${person.looking_for ? `<p class="dating-card-bio">${escapeHtml(person.looking_for)}</p>` : ""}
+        ${tags ? `<div class="dating-tags">${tags}</div>` : ""}
+        <div class="dating-card-actions">
+          ${person.is_match ? `<button class="primary-button" type="button" data-action="dating-message" data-user-id="${escapeHtml(person.id)}">Message</button>` : person.liked_by_me ? `<button class="secondary-button" type="button" data-action="dating-unlike" data-user-id="${escapeHtml(person.id)}">Liked · Undo</button>` : `<button class="primary-button" type="button" data-action="dating-like" data-user-id="${escapeHtml(person.id)}">♡ Like</button>`}
+          <button class="secondary-button" type="button" data-action="dating-profile-add" data-user-id="${escapeHtml(person.id)}">${person.liked_me && !person.is_match ? "They liked you" : "Add friend"}</button>
+        </div>
+      </article>`;
+    }).join("");
+    const matchCount = datingCandidates.filter((person) => person.is_match).length;
+    root.innerHTML = `
+      <div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>People around your region who are looking for someone.</p></div></div>
+      ${matchCount ? `<div class="dating-match-banner">You have ${matchCount} ${matchCount === 1 ? "match" : "matches"} — say hello!</div>` : ""}
+      ${profileForm}
+      <h2 class="friends-section-title" style="margin-top:22px">People in ${datingRegion.trim() ? escapeHtml(datingRegion.trim()) : "your area"}</h2>
+      <div class="marketplace-toolbar">
+        <input id="dating-region-input" type="search" autocomplete="off" placeholder="Filter by region or city" aria-label="Filter by region or city" value="${escapeHtml(datingRegion)}">
+        <button class="filter-button ${datingMatchesOnly ? "selected" : ""}" type="button" data-action="dating-filter-matches">Matches only</button>
+        <button class="secondary-button" type="button" data-action="dating-refresh">Refresh</button>
+      </div>
+      ${visible.length ? `<div class="dating-grid">${cards}</div>` : `<div class="empty-state"><div class="empty-icon">♡</div><strong>No one to show yet</strong>${datingRegion.trim() ? "No dating members match your region and filters yet. Try a wider region or check back later." : "Add your region above to discover people near you."}</div>`}
+    `;
+    const regionInput = root.querySelector("#dating-region-input");
+    if (regionInput) {
+      regionInput.addEventListener("change", (event) => {
+        datingRegion = event.target.value.trim();
+        void loadDatingCandidates().then(renderDatingPage);
+      });
+    }
+  }
+
+  async function saveDatingProfile(event) {
+    event.preventDefault();
+    if (!authUser) return;
+    const form = event.currentTarget;
+    const region = form.elements.region.value.trim();
+    const ageMin = Math.max(18, Number(form.elements.age_min.value) || 18);
+    const ageMax = Math.max(ageMin, Number(form.elements.age_max.value) || 99);
+    datingRegion = region;
+    const { error } = await client.rpc("save_dating_profile", {
+      p_is_active: true,
+      p_seeking: form.elements.seeking.value,
+      p_gender: form.elements.gender.value,
+      p_looking_for: form.elements.looking_for.value.trim(),
+      p_age_min: ageMin,
+      p_age_max: ageMax,
+      p_home_location: profile?.home_location || "",
+      p_state_location: region,
+    });
+    if (error) {
+      showError("Couldn't save your dating profile.", error);
+      return;
+    }
+    datingProfile = { ...(datingProfile || {}), is_active: true, seeking: form.elements.seeking.value, gender: form.elements.gender.value, looking_for: form.elements.looking_for.value.trim(), age_min: ageMin, age_max: ageMax };
+    await loadDatingCandidates();
+    renderDatingPage();
+    showToast("Your dating profile is live.");
+  }
+
+  async function handleDatingAction(button) {
+    const action = button.dataset.action;
+    if (action === "dating-sign-in") { openAccountDialog(); return; }
+    if (action === "dating-leave") {
+      if (!window.confirm("Leave dating? Your profile will be hidden from other members.")) return;
+      const { error } = await client.rpc("save_dating_profile", {
+        p_is_active: false,
+        p_seeking: datingProfile?.seeking || "everyone",
+        p_gender: datingProfile?.gender || "prefer_not_to_say",
+        p_looking_for: datingProfile?.looking_for || "",
+        p_age_min: datingProfile?.age_min || 18,
+        p_age_max: datingProfile?.age_max || 99,
+        p_home_location: profile?.home_location || "",
+        p_state_location: datingRegion,
+      });
+      if (error) { showError("Couldn't update your dating profile.", error); return; }
+      datingProfile = datingProfile ? { ...datingProfile, is_active: false } : null;
+      datingCandidates = [];
+      renderDatingPage();
+      showToast("You left dating.");
+      return;
+    }
+    if (action === "dating-filter-matches") {
+      datingMatchesOnly = !datingMatchesOnly;
+      renderDatingPage();
+      return;
+    }
+    if (action === "dating-refresh") {
+      await loadDatingCandidates();
+      renderDatingPage();
+      return;
+    }
+    if (action === "dating-message") {
+      const person = datingCandidates.find((item) => item.id === button.dataset.userId);
+      void openMessageConversation(button.dataset.userId, person ? { id: person.id, display_name: person.display_name, avatar_url: person.avatar_url } : null);
+      return;
+    }
+    if (action === "dating-profile-add") {
+      const person = datingCandidates.find((item) => item.id === button.dataset.userId);
+      if (person) void handleFriendAction({ dataset: { action: "friend-add", userId: person.id } });
+      return;
+    }
+    if (action === "dating-like") {
+      const { data, error } = await client.rpc("like_dating_candidate", { p_user_id: button.dataset.userId });
+      if (error) { showError("Couldn't like this person.", error); return; }
+      const person = datingCandidates.find((item) => item.id === button.dataset.userId);
+      if (person) { person.liked_by_me = true; person.is_match = Boolean(data); }
+      renderDatingPage();
+      showToast(data ? "It's a match! You can message each other now." : "Like sent.");
+      return;
+    }
+    if (action === "dating-unlike") {
+      const { error } = await client.rpc("unlike_dating_candidate", { p_user_id: button.dataset.userId });
+      if (error) { showError("Couldn't undo that like.", error); return; }
+      const person = datingCandidates.find((item) => item.id === button.dataset.userId);
+      if (person) { person.liked_by_me = false; person.is_match = false; }
+      renderDatingPage();
+    }
+  }
+
+  // ---------- Notifications ----------
+  function relativeNotificationTime(value) {
+    const time = new Date(value).getTime();
+    if (!Number.isFinite(time)) return "";
+    const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+    if (seconds < 60) return "Just now";
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+    if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
+    return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+
+  function renderNotificationBadge() {
+    const unreadCount = authUser ? notifications.filter((item) => !item.read_at).length : 0;
+    const showBadges = window.GatherSettings.get("showBadges");
+    const visible = unreadCount > 0 && showBadges;
+    const label = unreadCount > 99 ? "99+" : String(unreadCount);
+    for (const id of ["#notifications-count", "#mobile-notifications-count"]) {
+      const element = document.querySelector(id);
+      if (!element) continue;
+      element.textContent = label;
+      element.hidden = !visible;
+    }
+    const badge = document.querySelector("#notifications-unread-badge");
+    if (badge) badge.hidden = !visible;
+    document.querySelector("#notifications-button")?.setAttribute(
+      "aria-label",
+      unreadCount ? `Notifications, ${unreadCount} unread` : "Notifications",
+    );
+  }
+
+  async function loadNotifications({ markRead = false } = {}) {
+    if (!authUser) {
+      notifications = [];
+      notificationsLoaded = true;
+      renderNotificationBadge();
+      if (activeView === "notifications") renderNotificationsPage();
+      return;
+    }
+    const { data, error } = await client.rpc("list_gather_notifications", { p_limit: 50 });
+    if (error) {
+      console.warn("Couldn't load notifications.", error);
+      return;
+    }
+    notifications = data || [];
+    notificationsLoaded = true;
+    renderNotificationBadge();
+    if (activeView === "notifications") {
+      renderNotificationsPage();
+      if (markRead && notifications.some((item) => !item.read_at)) {
+        const ids = notifications.filter((item) => !item.read_at).map((item) => item.id);
+        notifications.forEach((item) => { if (!item.read_at) item.read_at = new Date().toISOString(); });
+        renderNotificationBadge();
+        renderNotificationsPage();
+        window.clearTimeout(notificationMarkTimer);
+        notificationMarkTimer = window.setTimeout(() => {
+          void client.rpc("mark_gather_notifications_read", { p_ids: ids });
+        }, 900);
+      }
+    }
+  }
+
+  function notificationIcon(kind) {
+    return { like: "♥", comment: "▱", friend_request: "♟", friend_accept: "♟", message: "▤", story: "✿" }[kind] || "♧";
+  }
+
+  function renderNotificationsPage() {
+    const root = document.querySelector("#notifications-page");
+    if (!authUser) {
+      root.innerHTML = `<div class="notifications-heading"><div><p class="eyebrow">STAY IN THE LOOP</p><h1>Notifications</h1><p>Likes, comments, friend requests and messages show up here in real time.</p></div></div><div class="empty-state"><div class="empty-icon">♧</div><strong>Sign in to see notifications</strong>Create an account or sign in to get notified when people interact with you.<button class="primary-button" type="button" data-action="notifications-sign-in">Sign in or create account</button></div>`;
+      return;
+    }
+    const rows = notifications.map((item) => {
+      const actorName = item.actor_name || "Someone";
+      const kindText = item.kind === "like" ? "liked your post"
+        : item.kind === "comment" ? `commented: “${item.body || ""}”`
+        : item.kind === "friend_request" ? "sent you a friend request"
+        : item.kind === "friend_accept" ? "accepted your friend request"
+        : item.kind === "message" ? `sent you a message: “${item.body || ""}”`
+        : item.kind === "story" ? "shared a new story"
+        : item.body || "interacted with you";
+      const linkable = item.kind === "message" || item.kind === "friend_request" || item.kind === "friend_accept" || item.link_post_id;
+      const attrs = linkable
+        ? `type="button" class="notification-row ${item.read_at ? "" : "unread"}" data-notification-id="${escapeHtml(item.id)}" data-notification-kind="${escapeHtml(item.kind)}" data-link-post-id="${escapeHtml(item.link_post_id || "")}" data-link-user-id="${escapeHtml(item.link_user_id || item.actor_id || "")}"`
+        : `class="notification-row ${item.read_at ? "" : "unread"}"`;
+      return `<${linkable ? "button" : "div"} ${attrs}>
+        <span class="notification-icon kind-${escapeHtml(item.kind)}" aria-hidden="true">${notificationIcon(item.kind)}</span>
+        ${avatar(actorName, item.actor_id, item.actor_avatar_url)}
+        <span class="notification-copy"><strong>${escapeHtml(actorName)}</strong><span>${escapeHtml(kindText)}</span><small>${escapeHtml(relativeNotificationTime(item.created_at))}</small></span>
+        ${item.read_at ? "" : `<span class="notification-dot-unread" aria-label="Unread"></span>`}
+      </${linkable ? "button" : "div"}>`;
+    }).join("");
+    root.innerHTML = `
+      <div class="notifications-heading">
+        <div><p class="eyebrow">STAY IN THE LOOP</p><h1>Notifications</h1><p>Likes, comments, friend requests and messages show up here in real time.</p></div>
+        ${notifications.length ? `<button class="secondary-button" type="button" data-action="notifications-refresh">Refresh</button>` : ""}
+      </div>
+      ${notifications.length ? `<div class="notifications-list" aria-live="polite">${rows}</div>` : `<div class="notifications-empty"><div class="empty-icon">♧</div><strong>You're all caught up</strong><p>When someone likes your post, comments, adds you as a friend or messages you, it will appear here instantly.</p></div>`}
+    `;
+  }
+
+  async function openNotification(button) {
+    const kind = button.dataset.notificationKind;
+    const userId = button.dataset.linkUserId;
+    const postId = button.dataset.linkPostId;
+    if (kind === "message" && userId) {
+      const item = notifications.find((entry) => entry.id === button.dataset.notificationId);
+      const person = { id: userId, display_name: item?.actor_name || "Gather member", avatar_url: item?.actor_avatar_url || "" };
+      await openMessageConversation(userId, person);
+      return;
+    }
+    if (kind === "friend_request" || kind === "friend_accept") {
+      navigateTo("friends");
+      await loadFriends();
+      renderFeed();
+      return;
+    }
+    if (postId) {
+      pendingSharedPostId = postId;
+      navigateTo("feed");
+      return;
+    }
+    if (userId) void openMemberProfile(userId);
   }
 
   async function loadProfilePosts(profileId) {
@@ -714,7 +1651,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
           <h2>${escapeHtml(name)}</h2>
           <p>${ownPosts.length} ${ownPosts.length === 1 ? "post" : "posts"}</p>
         </div>
-        ${showEditButton ? `<button id="profile-page-edit" class="primary-button" type="button" data-action="edit-profile">${authUser ? "Edit profile" : "Sign in to edit"}</button>` : `<button class="secondary-button" type="button" data-action="message-member" data-message-user-id="${escapeHtml(profileId)}">Message</button>`}
+        ${showEditButton ? `<button id="profile-page-edit" class="primary-button" type="button" data-action="edit-profile">${authUser ? "Edit profile" : "Sign in to edit"}</button>` : `<div class="profile-overview-actions"><button class="secondary-button" type="button" data-action="message-member" data-message-user-id="${escapeHtml(profileId)}">Message</button>${friendActionButton(profileId, friendStateFor(profileId))}</div>`}
       </div>
       ${profileData?.bio ? `<p class="profile-bio">${escapeHtml(profileData.bio)}</p>` : ""}
     `;
@@ -867,7 +1804,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const userId = authUser.id;
     try {
       const postQuery = client.from("posts").select(
-        "id, author_id, content, image_url, media_type, repost_of, deleted_at, archived_at, created_at, profiles!posts_author_id_fkey(display_name, avatar_url)",
+        "id, author_id, content, image_url, image_urls, media_type, repost_of, deleted_at, archived_at, created_at, profiles!posts_author_id_fkey(display_name, avatar_url)",
       ).order("created_at", { ascending: false });
       const [postResult, likesResult, savesResult] = await Promise.all([
         postQuery,
@@ -901,7 +1838,18 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       }
       if (authUser?.id !== userId) return;
 
-      const commentsById = new Map((commentsResult.data || []).map((comment) => [comment.id, { ...comment, replies: [] }]));
+      const commentIds = (commentsResult.data || []).map((comment) => comment.id);
+      const reactionsResult = commentIds.length
+        ? await client.from("comment_reactions").select("comment_id, user_id, emoji").in("comment_id", commentIds)
+        : { data: [], error: null };
+      if (authUser?.id !== userId) return;
+      const reactionsByComment = new Map();
+      (reactionsResult.data || []).forEach((reaction) => {
+        if (!reactionsByComment.has(reaction.comment_id)) reactionsByComment.set(reaction.comment_id, []);
+        reactionsByComment.get(reaction.comment_id).push(reaction);
+      });
+
+      const commentsById = new Map((commentsResult.data || []).map((comment) => [comment.id, { ...comment, reactions: reactionsByComment.get(comment.id) || [], replies: [] }]));
       const commentsByPost = new Map();
       commentsById.forEach((comment) => {
         const parent = comment.parent_comment_id && commentsById.get(comment.parent_comment_id);
@@ -939,6 +1887,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
           original_created_at: source?.created_at || post.created_at,
           content: post.content,
           image_url: post.image_url,
+          image_urls: post.image_urls || [],
           media_type: post.media_type || "image",
           created_at: post.created_at,
           repost_of: post.repost_of,
@@ -1044,7 +1993,23 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       activeMessageUserId = null;
       messageRecipientResults = [];
       messageSearchOpen = false;
-      if (!authUser && activeView === "messages") activeView = "feed";
+      friends = [];
+      friendQuery = "";
+      friendSearchResults = [];
+      marketplaceListings = [];
+      marketplaceLoaded = false;
+      datingProfile = null;
+      datingCandidates = [];
+      datingRegion = "";
+      datingLoaded = false;
+      datingMatchesOnly = false;
+      notifications = [];
+      notificationsLoaded = false;
+      if (!authUser) {
+        if (activeView === "messages") activeView = "feed";
+        if (["friends", "dating", "marketplace", "search"].includes(activeView)) activeView = "feed";
+      }
+      viewHistory.length = 0;
     }
     profile = null;
     privateProfile = null;
@@ -1104,11 +2069,37 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         .on("postgres_changes", { event: "*", schema: "public", table: "comments" }, refreshFeed)
         .on("postgres_changes", { event: "*", schema: "public", table: "post_likes" }, refreshFeed)
         .on("postgres_changes", { event: "*", schema: "public", table: "post_saves" }, refreshFeed)
+        .on("postgres_changes", { event: "*", schema: "public", table: "comment_reactions" }, () => { if (activeView === "feed" || activeView === "profile" || activeView === "saved") void loadFeed(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "communities" }, () => { void loadCommunities(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "community_members" }, () => { void loadCommunities(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "community_roles" }, () => { void loadCommunities(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => { void refreshMessages(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "stories" }, () => { void loadStories(); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, () => { void loadFriends(); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "marketplace_listings" }, () => { void loadMarketplace(); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "dating_likes" }, () => { if (activeView === "dating") void loadDatingCandidates().then(renderDatingPage); })
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${authUser.id}` }, (payload) => {
+          const incoming = payload.new;
+          if (!incoming || incoming.user_id !== authUser?.id) return;
+          if (notifications.some((item) => item.id === incoming.id)) return;
+          notifications = [{ ...incoming, actor_name: null, actor_avatar_url: null }, ...notifications];
+          notificationsLoaded = true;
+          renderNotificationBadge();
+          if (activeView === "notifications") { void loadNotifications({ markRead: true }); renderNotificationsPage(); }
+          else if (incoming.actor_id !== authUser.id) {
+            const message = incoming.kind === "like" ? "Someone liked your post."
+              : incoming.kind === "comment" ? "Someone commented on your post."
+              : incoming.kind === "friend_request" ? "You have a new friend request."
+              : incoming.kind === "friend_accept" ? "Someone accepted your friend request."
+              : incoming.kind === "message" ? "You have a new message."
+              : incoming.kind === "story" ? "Someone shared a new story."
+              : "You have a new notification.";
+            showToast(message);
+          }
+          void loadNotifications();
+          if (incoming.kind === "friend_request" || incoming.kind === "friend_accept") void loadFriends();
+          if (incoming.kind === "message") void loadMessages();
+        })
         .subscribe((status) => {
           if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
             showToast("Live updates couldn't connect. Refresh to see the latest posts.");
@@ -1119,6 +2110,12 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     await loadStories();
     await loadCommunities();
     await loadMessages();
+    if (authUser) {
+      await loadFriends();
+      await loadMarketplace();
+      await loadNotifications({ markRead: activeView === "notifications" });
+      if (activeView === "dating") await loadDating();
+    }
   }
 
   async function imageToDataUrl(file) {
@@ -1335,12 +2332,8 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
           const existing = posts.find((item) => item.repost_of === sourceId && item.author_id === authUser.id);
           const result = existing
             ? await client.from("posts").delete().eq("id", existing.id).eq("author_id", authUser.id)
-            : await client.from("posts").insert({
-              author_id: authUser.id,
-              content: post.content,
-              image_url: post.image_url,
-              media_type: post.media_type || "image",
-              repost_of: sourceId,
+            : await client.rpc("create_gather_post", {
+              p_content: post.content, p_media_urls: [], p_media_types: [], p_repost_of: sourceId,
             });
           if (result.error) throw result.error;
           await loadFeed();
@@ -1359,6 +2352,43 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
           if (form) {
             form.hidden = false;
             form.querySelector("textarea").focus();
+          }
+          break;
+        }
+        case "open-reaction-picker": {
+          const picker = button.closest(".comment-controls")?.querySelector(".comment-reaction-picker");
+          if (!picker) break;
+          const willOpen = picker.hidden;
+          document.querySelectorAll(".comment-reaction-picker").forEach((element) => { element.hidden = true; });
+          document.querySelectorAll('[data-action="open-reaction-picker"]').forEach((element) => element.setAttribute("aria-expanded", "false"));
+          picker.hidden = !willOpen;
+          button.setAttribute("aria-expanded", String(willOpen));
+          break;
+        }
+        case "toggle-reaction": {
+          if (!authUser) {
+            openAccountDialog();
+            showToast("Sign in to react to comments.");
+            break;
+          }
+          const commentId = button.closest(".comment-item")?.dataset.commentId;
+          const emoji = button.dataset.emoji;
+          if (!commentId || !emoji) break;
+          const existing = findCommentById(post.comments, commentId);
+          if (!existing) break;
+          existing.reactions = existing.reactions || [];
+          const mineIndex = existing.reactions.findIndex((item) => item.user_id === authUser.id && item.emoji === emoji);
+          const previous = existing.reactions.map((item) => ({ ...item }));
+          if (mineIndex >= 0) existing.reactions.splice(mineIndex, 1);
+          else existing.reactions.push({ comment_id: commentId, user_id: authUser.id, emoji });
+          renderFeed();
+          const { error } = await client.rpc("toggle_comment_reaction", { p_comment_id: commentId, p_emoji: emoji });
+          if (error) {
+            existing.reactions = previous;
+            renderFeed();
+            showError("Your reaction couldn't be saved.", error);
+          } else {
+            await loadFeed();
           }
           break;
         }
@@ -1469,16 +2499,103 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   document.querySelector("#copyright-year").textContent = new Date().getFullYear();
 
   document.querySelector("#account-button").addEventListener("click", openAccountDialog);
+  document.querySelector("#brand-refresh").addEventListener("click", (event) => {
+    event.preventDefault();
+    navigateTo("feed", { remember: false });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (authUser) {
+      void loadFeed().then(() => showToast("News feed refreshed."));
+      void loadStories();
+    } else {
+      showToast("News feed refreshed.");
+    }
+  });
   document.querySelector("#profile-page").addEventListener("click", (event) => {
     const messageButton = event.target.closest("[data-action='message-member']");
     if (messageButton) {
       void openMessageConversation(messageButton.dataset.messageUserId, viewedProfile);
       return;
     }
+    const friendButton = event.target.closest("[data-action^='friend-']");
+    if (friendButton) {
+      void handleFriendAction(friendButton);
+      return;
+    }
     if (event.target.closest("#profile-page-edit")) {
       openAccountDialog();
       if (!authUser) showToast("Sign in or create an account to edit your profile.");
     }
+  });
+  document.querySelector("#friends-page").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    if (button.dataset.action === "friends-sign-in") {
+      openAccountDialog();
+      return;
+    }
+    void handleFriendAction(button);
+  });
+  document.querySelector("#friends-page").addEventListener("input", (event) => {
+    if (event.target.id !== "friend-search-input") return;
+    friendQuery = event.target.value;
+    const position = event.target.selectionStart;
+    void searchFriendMembers(friendQuery).then(() => {
+      const input = document.querySelector("#friend-search-input");
+      if (input && document.activeElement !== input) {
+        input.focus();
+        if (position != null) input.setSelectionRange(position, position);
+      }
+    });
+  });
+  document.querySelector("#marketplace-page").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    void handleMarketplaceAction(button);
+  });
+  document.querySelector("#marketplace-page").addEventListener("change", (event) => {
+    if (event.target.id !== "marketplace-category-filter") return;
+    marketplaceCategory = event.target.value;
+    renderMarketplacePage();
+  });
+  document.querySelector("#dating-page").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    void handleDatingAction(button);
+  });
+  document.querySelector("#dating-page").addEventListener("submit", (event) => {
+    if (event.target.matches("#dating-profile-form")) void saveDatingProfile(event);
+  });
+  document.querySelector("#listing-dialog-close").addEventListener("click", () => document.querySelector("#listing-dialog").close());
+  document.querySelector("#listing-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  document.querySelector("#listing-form").addEventListener("submit", submitListingForm);
+  document.querySelector("#listing-form").addEventListener("change", async (event) => {
+    if (event.target.name !== "photo") return;
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (!files.length) return;
+    const room = Math.max(0, 8 - pendingListingImageData.length);
+    if (!room) {
+      showToast("You can add up to 8 photos per listing.");
+      return;
+    }
+    const accepted = files.slice(0, room);
+    if (files.length > room) showToast(`Only the first ${room} photo${room === 1 ? "" : "s"} were added (8 max).`);
+    for (const file of accepted) {
+      try {
+        pendingListingImageData.push(await imageToDataUrl(file));
+      } catch (error) {
+        showError("That photo couldn't be opened.", error);
+      }
+    }
+    renderListingPhotoPreview();
+  });
+  document.querySelector("#listing-photo-preview").addEventListener("click", (event) => {
+    const remove = event.target.closest(".remove-listing-photo");
+    if (!remove) return;
+    pendingListingImageData.splice(Number(remove.dataset.index), 1);
+    renderListingPhotoPreview();
   });
   document.querySelector("#communities-page").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
@@ -1809,6 +2926,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         message = "Profile saved. Check your new email address to confirm the change.";
       }
       await loadFeed();
+      if (activeView === "dating") void loadDating();
       document.querySelector("#account-dialog").close();
       showToast(message);
     } catch (error) {
@@ -1820,11 +2938,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
 
   document.querySelector("#open-settings-button").addEventListener("click", () => {
     document.querySelector("#account-dialog").close();
-    activeView = "settings";
-    activeFilter = "all";
-    searchTerm = "";
-    document.querySelector("#search-input").value = "";
-    renderFeed();
+    navigateTo("settings");
   });
   document.querySelector("#settings-page").addEventListener("click", async (event) => {
     const tab = event.target.closest("[data-settings-tab]");
@@ -1906,6 +3020,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         : control.type === "checkbox" ? control.checked : control.value;
       window.GatherSettings.set(control.dataset.preference, preferenceValue);
       renderUnreadMessageBadge();
+      renderNotificationBadge();
     } catch (error) {
       showError("Couldn't save this setting.", error);
       window.GatherSettings.syncControls();
@@ -1971,44 +3086,49 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       return;
     }
     const content = document.querySelector("#post-text").value.trim();
-    if (!content && !pendingImageData && !pendingVideoFile) {
+    if (!content && !pendingPostMedia.length) {
       showToast("Add a little text or choose a photo or video before sharing.");
       return;
     }
-    let image_url = null;
-    let media_type = "image";
+    const uploadedUrls = [];
     try {
-      if (pendingVideoFile) {
-        image_url = await uploadVideo(pendingVideoFile);
-        media_type = "video";
-      } else if (pendingImageData) {
-        image_url = await uploadPhoto(pendingImageData);
+      const mediaUrls = [];
+      const mediaTypes = [];
+      for (const item of pendingPostMedia) {
+        const url = item.type === "video" ? await uploadVideo(item.file) : await uploadPhoto(item.data);
+        uploadedUrls.push(url);
+        mediaUrls.push(url);
+        mediaTypes.push(item.type);
       }
-      const { error } = await client.from("posts").insert({
-        author_id: authUser.id, content, image_url, media_type,
+      const { error } = await client.rpc("create_gather_post", {
+        p_content: content,
+        p_media_urls: mediaUrls,
+        p_media_types: mediaTypes,
+        p_repost_of: null,
       });
-      if (error) {
-        if (image_url) await removeStoredPhoto(image_url);
-        throw error;
-      }
+      if (error) throw error;
       document.querySelector("#post-text").value = "";
       document.querySelector("#char-count").textContent = "0 / 5000";
       document.querySelector("#post-image").value = "";
-      document.querySelector("#image-preview").hidden = true;
-      document.querySelector("#image-preview").innerHTML = "";
-      pendingImageData = "";
-      pendingVideoFile = null;
-      if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-      pendingVideoPreviewUrl = "";
+      clearPendingPostMedia();
       document.querySelector(".composer").classList.remove("expanded");
-      activeView = "feed";
-      activeFilter = "all";
-      document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
+      navigateTo("feed", { remember: false });
       await loadFeed();
       showToast("Your little moment is out there.");
     } catch (error) {
+      for (const url of uploadedUrls) await removeStoredPhoto(url);
       showError("Your post couldn't be shared.", error);
     }
+  });
+
+  document.querySelector("#post-cancel")?.addEventListener("click", () => {
+    document.querySelector("#post-form").reset();
+    document.querySelector("#post-text").value = "";
+    document.querySelector("#char-count").textContent = "0 / 5000";
+    document.querySelector("#post-image").value = "";
+    clearPendingPostMedia();
+    document.querySelector(".composer").classList.remove("expanded");
+    showToast("Post cancelled.");
   });
 
   document.querySelector("#story-strip").addEventListener("click", (event) => {
@@ -2102,41 +3222,55 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       if (button.dataset.composeAction === "event") showToast("Life events are on the way. Share your news here!");
     });
   });
-  document.querySelector("#post-image").addEventListener("change", async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    try {
-      const preview = document.querySelector("#image-preview");
-      if (file.type.startsWith("video/")) {
-        await window.GatherMedia.validateVideoFile(file);
-        if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-        pendingImageData = "";
-        pendingVideoFile = file;
-        pendingVideoPreviewUrl = URL.createObjectURL(file);
-        preview.innerHTML = `<video src="${escapeHtml(pendingVideoPreviewUrl)}" controls muted playsinline aria-label="Video preview"></video><button type="button" class="remove-preview" aria-label="Remove video">×</button>`;
-      } else {
-        pendingImageData = await imageToDataUrl(file);
-        pendingVideoFile = null;
-        if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-        pendingVideoPreviewUrl = "";
-        preview.innerHTML = `<img src="${escapeHtml(pendingImageData)}" alt="Photo preview"><button type="button" class="remove-preview" aria-label="Remove photo">×</button>`;
-      }
-      preview.hidden = false;
-    } catch (error) {
-      showError("That media couldn't be opened.", error);
-      event.target.value = "";
-    }
-  });
-  document.querySelector("#image-preview").addEventListener("click", (event) => {
-    if (!event.target.closest(".remove-preview")) return;
-    pendingImageData = "";
-    pendingVideoFile = null;
-    if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-    pendingVideoPreviewUrl = "";
-    document.querySelector("#post-image").value = "";
+  function clearPendingPostMedia() {
+    pendingPostMedia.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+    pendingPostMedia = [];
     const preview = document.querySelector("#image-preview");
     preview.hidden = true;
     preview.innerHTML = "";
+  }
+
+  function renderPostMediaPreview() {
+    const preview = document.querySelector("#image-preview");
+    preview.hidden = !pendingPostMedia.length;
+    preview.innerHTML = pendingPostMedia.length
+      ? `<div class="composer-media-grid">${pendingPostMedia.map((item, index) => `<div class="composer-media-item">${item.type === "video" ? `<video src="${escapeHtml(item.previewUrl)}" muted playsinline aria-label="Video preview"></video>` : `<img src="${escapeHtml(item.data)}" alt="Photo preview">`}<button type="button" class="remove-preview" data-index="${index}" aria-label="Remove ${item.type === "video" ? "video" : "photo"} ${index + 1}">×</button></div>`).join("")}</div>`
+      : "";
+  }
+
+  document.querySelector("#post-image").addEventListener("change", async (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (!files.length) return;
+    const room = Math.max(0, 8 - pendingPostMedia.length);
+    if (!room) {
+      showToast("You can add up to 8 photos and videos per post.");
+      return;
+    }
+    const accepted = files.slice(0, room);
+    if (files.length > room) showToast(`Only the first ${room} item${room === 1 ? "" : "s"} were added (8 max).`);
+    for (const file of accepted) {
+      try {
+        if (file.type.startsWith("video/")) {
+          await window.GatherMedia.validateVideoFile(file);
+          const previewUrl = URL.createObjectURL(file);
+          pendingPostMedia.push({ type: "video", file, previewUrl });
+        } else {
+          const data = await imageToDataUrl(file);
+          pendingPostMedia.push({ type: "image", data });
+        }
+      } catch (error) {
+        showError("That media couldn't be opened.", error);
+      }
+    }
+    renderPostMediaPreview();
+  });
+  document.querySelector("#image-preview").addEventListener("click", (event) => {
+    const remove = event.target.closest(".remove-preview");
+    if (!remove) return;
+    const [removed] = pendingPostMedia.splice(Number(remove.dataset.index), 1);
+    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    renderPostMediaPreview();
   });
 
   document.addEventListener("click", (event) => {
@@ -2187,7 +3321,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       const post = postById(card);
       const content = form.elements["edit-text"].value.trim();
       const videoFile = pendingEditVideoFiles.get(form);
-      const keepsMedia = post.image_url && form.dataset.removeImage !== "true";
+      const keepsMedia = ((Array.isArray(post.image_urls) && post.image_urls.length) || post.image_url) && form.dataset.removeImage !== "true";
       if (!content && !keepsMedia && !form.dataset.editImageData && !videoFile) {
         showToast("Add some text or a photo or video before saving.");
         return;
@@ -2198,14 +3332,20 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         if (videoFile) newMediaUrl = await uploadVideo(videoFile);
         else if (form.dataset.editImageData) newMediaUrl = await uploadPhoto(form.dataset.editImageData);
         const image_url = form.dataset.removeImage === "true" ? null : newMediaUrl || post.image_url;
+        const image_urls = form.dataset.removeImage === "true"
+          ? (newMediaUrl ? [newMediaUrl] : [])
+          : newMediaUrl ? [newMediaUrl] : (post.image_urls || []);
         const media_type = image_url ? (newMediaUrl ? newMediaType : post.media_type || "image") : "image";
-        const { error } = await client.from("posts").update({ content, image_url, media_type })
+        const { error } = await client.from("posts").update({ content, image_url, image_urls, media_type })
           .eq("id", post.id).eq("author_id", authUser.id);
         if (error) {
           if (newMediaUrl) await removeStoredPhoto(newMediaUrl);
           throw error;
         }
-        if ((form.dataset.removeImage === "true" || newMediaUrl) && post.image_url) await removeStoredPhoto(post.image_url);
+        const previousMedia = Array.isArray(post.image_urls) && post.image_urls.length ? post.image_urls : post.image_url ? [post.image_url] : [];
+        if (form.dataset.removeImage === "true" || newMediaUrl) {
+          for (const url of previousMedia) { if (url !== image_url) await removeStoredPhoto(url); }
+        }
         if (form.dataset.editVideoPreviewUrl) URL.revokeObjectURL(form.dataset.editVideoPreviewUrl);
         pendingEditVideoFiles.delete(form);
         await loadFeed();
@@ -2274,39 +3414,26 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
 
   document.querySelectorAll(".filter-button").forEach((button) => {
     button.addEventListener("click", () => {
-      activeFilter = button.dataset.filter;
-      activeView = activeFilter === "saved" ? "saved" : "feed";
-      document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item === button));
-      renderFeed();
+      const filter = button.dataset.filter;
+      navigateTo(filter === "saved" ? "saved" : "feed", { filter, remember: false });
     });
   });
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
-      activeView = button.dataset.view;
-      activeFilter = activeView === "saved" ? "saved" : "all";
-      if (activeView === "profile") {
-        viewedProfileUserId = authUser?.id || null;
-        viewedProfile = profile;
-        profilePosts = [];
-        if (viewedProfileUserId) void loadProfilePosts(viewedProfileUserId);
+      const view = button.dataset.view;
+      if (view === "search") {
+        navigateTo("search", { search: "" });
+        document.querySelector("#search-input")?.focus();
+        return;
       }
-      if (activeView === "communities") {
-        activeCommunityId = null;
-        activeCommunityRolesOpen = false;
-        communityRoleCandidates = [];
-      }
-      searchTerm = "";
-      document.querySelector("#search-input").value = "";
-      document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
-      document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
-      renderFeed();
+      navigateTo(view);
     });
   });
   document.querySelector("#messages-button").addEventListener("click", () => {
-    activeView = "messages";
-    renderFeed();
+    navigateTo("messages");
     void loadMessages();
   });
+  document.querySelector("#back-button")?.addEventListener("click", goBack);
   document.querySelector("#messages-new-button").addEventListener("click", () => {
     if (!authUser) {
       openAccountDialog();
@@ -2333,26 +3460,100 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (event.target.matches("#message-compose-form")) void sendSupabaseMessage(event);
   });
   document.querySelector("#search-input").addEventListener("input", (event) => {
-    searchTerm = event.target.value.trim();
-    activeView = "feed";
-    activeFilter = "all";
+    const previous = currentRoute();
+    const wasSearch = activeView === "search";
+    const nextTerm = event.target.value.trim();
+    if (!wasSearch) {
+      rememberRoute(previous);
+      activeView = "search";
+      activeFilter = "all";
+    }
+    searchTerm = nextTerm;
     document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
+    document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
+    if (searchTerm.length >= 2) void searchGatherMembers(searchTerm);
+    else { searchMembers = []; searchMembersTerm = searchTerm; }
     renderFeed();
   });
-  document.querySelector(".mobile-search").addEventListener("click", () => {
-    const search = document.querySelector("#search-input");
-    search.closest(".search-box").style.display = "flex";
-    search.closest(".search-box").style.position = "absolute";
-    search.closest(".search-box").style.left = "15px";
-    search.closest(".search-box").style.right = "15px";
-    search.closest(".search-box").style.width = "auto";
-    search.focus();
+  document.querySelector("#search-input").addEventListener("focus", () => {
+    if (activeView !== "search") {
+      rememberRoute(currentRoute());
+      activeView = "search";
+      activeFilter = "all";
+      document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
+      renderFeed();
+    }
   });
-  document.querySelector("#mobile-create").addEventListener("click", expandComposer);
+  document.querySelector("#search-results").addEventListener("click", (event) => {
+    if (event.target.closest("[data-action='clear-search']")) {
+      searchTerm = "";
+      searchMembers = [];
+      searchMembersTerm = "";
+      const input = document.querySelector("#search-input");
+      input.value = "";
+      renderFeed();
+      return;
+    }
+    const profileButton = event.target.closest("[data-action='search-member-profile']");
+    if (profileButton) {
+      void openMemberProfile(profileButton.dataset.userId);
+      return;
+    }
+    const friendButton = event.target.closest("[data-action^='friend-']");
+    if (friendButton) {
+      void handleFriendAction(friendButton).then(() => { if (searchTerm) renderFeed(); });
+      return;
+    }
+    const card = event.target.closest("[data-post-id]");
+    if (card) {
+      const button = event.target.closest("[data-action]");
+      if (button && !event.target.closest(".comment-reaction-picker")) void handlePostAction(button);
+      return;
+    }
+    const profileLink = event.target.closest("[data-user-profile-id]");
+    if (profileLink) void openMemberProfile(profileLink.dataset.userProfileId);
+  });
+  document.querySelector("#search-results").addEventListener("submit", (event) => {
+    if (!event.target.matches(".comment-form, .post-edit-form, .comment-edit-form, .comment-reply-form")) return;
+    event.preventDefault();
+    const form = event.target;
+    const card = form.closest("[data-post-id]");
+    const post = card ? postById(card) : null;
+    if (!post) return;
+    if (form.matches(".comment-form")) {
+      const input = form.elements.comment;
+      const content = input.value.trim();
+      if (!content) return;
+      void client.from("comments").insert({ post_id: post.id, author_id: authUser.id, content })
+        .then(({ error }) => error ? showError("Your comment couldn't be shared.", error) : loadFeed());
+    } else if (form.matches(".post-edit-form")) {
+      const content = form.elements["edit-text"].value.trim();
+      if (!content) { showToast("Add some text before saving."); return; }
+      void client.from("posts").update({ content }).eq("id", post.id).eq("author_id", authUser.id)
+        .then(({ error }) => error ? showError("That change couldn't be saved.", error) : loadFeed());
+    }
+  });
+  document.querySelector(".mobile-search").addEventListener("click", () => {
+    navigateTo("search", { search: "" });
+    document.querySelector(".topbar")?.classList.add("search-open");
+    document.querySelector("#search-input").focus();
+  });
+  document.querySelector("#mobile-create")?.addEventListener("click", expandComposer);
+  document.querySelector("#notifications-page").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-action]");
+    if (!button) return;
+    if (button.dataset.action === "notifications-sign-in") openAccountDialog();
+    if (button.dataset.action === "notifications-refresh") void loadNotifications({ markRead: true }).then(renderNotificationsPage);
+  });
+  document.querySelector("#notifications-page").addEventListener("click", (event) => {
+    const row = event.target.closest("button.notification-row[data-notification-id]");
+    if (row) void openNotification(row);
+  });
   document.querySelectorAll("[data-toast]").forEach((button) => button.addEventListener("click", () => showToast(button.dataset.toast)));
   document.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
+      navigateTo("search", { search: searchTerm });
       const search = document.querySelector("#search-input");
       search.closest(".search-box").style.display = "flex";
       search.focus();

@@ -33,6 +33,9 @@ const SESSION_KEY = "gather-social-active-account-v1";
 const COMMUNITIES_KEY = "gather-social-communities-v1";
 const MESSAGES_KEY = "gather-social-messages-v1";
 const STORIES_KEY = "gather-social-stories-v1";
+const FRIEND_REQUESTS_KEY = "gather-social-friend-requests-v1";
+const NOTIFICATIONS_KEY = "gather-social-notifications-v1";
+const MARKETPLACE_KEY = "gather-social-marketplace-v1";
 const PROFILE_VIEW_KEY = "gather-profile-view-id";
 const VIDEO_DB_NAME = "gather-social-video-posts";
 const POST_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -56,6 +59,8 @@ accounts.forEach((account) => {
 let posts = loadPosts();
 let stories = loadStories();
 let messages = loadMessages();
+let friendRequests = loadFriendRequests();
+let marketplaceListings = loadMarketplaceListings();
 purgeExpiredLocalPosts();
 purgeExpiredLocalStories();
 let activeFilter = "all";
@@ -68,9 +73,7 @@ let editingCommunityId = null;
 let pendingCommunityKind = "page";
 let searchTerm = "";
 let toastTimer;
-let pendingImageData = "";
-let pendingVideoFile = null;
-let pendingVideoPreviewUrl = "";
+let pendingPostMedia = [];
 const localVideoObjectUrls = new Map();
 const pendingEditVideoFiles = new WeakMap();
 let pendingProfileImageData = "";
@@ -83,6 +86,14 @@ let activeMessageUserId = null;
 let messageSearchOpen = false;
 let storyViewerUserId = null;
 let storyViewerIndex = 0;
+let friendSearchTerm = "";
+let marketplaceCategory = "all";
+let datingProfiles = [];
+let friendQuery = "";
+let marketplaceQuery = "";
+let pendingListingImageData = [];
+let datingRegion = "";
+let datingMatchesOnly = false;
 
 function initialsFor(name) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
@@ -247,7 +258,7 @@ async function getLocalVideo(videoId) {
 }
 
 async function removeLocalVideo(videoId) {
-  if (!videoId || posts.some((post) => post.videoId === videoId)) return;
+  if (!videoId || posts.some((post) => post.videoId === videoId || (post.media || []).some((item) => item.videoId === videoId))) return;
   const database = await openLocalVideoDatabase();
   try {
     await new Promise((resolve, reject) => {
@@ -282,6 +293,7 @@ async function hydrateLocalVideos() {
   try {
     const videos = Array.from(new Set([
       ...posts.map((post) => post.videoId),
+      ...posts.flatMap((post) => (post.media || []).map((item) => item.videoId)),
       ...stories.filter((story) => story.mediaType === "video").map((story) => story.videoId),
     ].filter(Boolean)));
     await Promise.all(videos.map(async (videoId) => {
@@ -297,6 +309,9 @@ async function hydrateLocalVideos() {
     }));
     posts.forEach((post) => {
       if (post.videoId) post.videoUrl = localVideoObjectUrls.get(post.videoId) || "";
+      (post.media || []).forEach((item) => {
+        if (item.videoId) item.url = localVideoObjectUrls.get(item.videoId) || "";
+      });
     });
     stories.forEach((story) => {
       if (story.videoId) story.videoUrl = localVideoObjectUrls.get(story.videoId) || "";
@@ -396,6 +411,444 @@ function persistCommunities() {
   }
 }
 
+function loadFriendRequests() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(FRIEND_REQUESTS_KEY));
+    if (Array.isArray(stored)) {
+      return stored.filter((item) => item && typeof item.requesterId === "string" &&
+        typeof item.addresseeId === "string" && (item.status === "pending" || item.status === "accepted"));
+    }
+  } catch (error) {
+    console.warn("Could not load Gather friend requests.", error);
+  }
+  return [];
+}
+
+function persistFriendRequests() {
+  try {
+    localStorage.setItem(FRIEND_REQUESTS_KEY, JSON.stringify(friendRequests));
+    return true;
+  } catch (error) {
+    console.warn("Could not save Gather friend requests.", error);
+    showToast("Your browser couldn't save this friend request.");
+    return false;
+  }
+}
+
+function loadMarketplaceListings() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(MARKETPLACE_KEY));
+    if (Array.isArray(stored)) {
+      return stored.filter((item) => item && typeof item.id === "string" && typeof item.title === "string" &&
+        typeof item.sellerId === "string");
+    }
+  } catch (error) {
+    console.warn("Could not load Gather Marketplace listings.", error);
+  }
+  return [];
+}
+
+function persistMarketplaceListings() {
+  try {
+    localStorage.setItem(MARKETPLACE_KEY, JSON.stringify(marketplaceListings));
+    return true;
+  } catch (error) {
+    console.warn("Could not save Gather Marketplace listings.", error);
+    showToast("Your browser couldn't save this listing.");
+    return false;
+  }
+}
+
+function localFriendState(userId) {
+  const me = currentUser().id;
+  const row = friendRequests.find((item) =>
+    (item.requesterId === me && item.addresseeId === userId) || (item.requesterId === userId && item.addresseeId === me));
+  if (!row) return "";
+  if (row.status === "accepted") return "friend";
+  return row.requesterId === me ? "outgoing" : "incoming";
+}
+
+function localFriendButton(userId) {
+  const state = localFriendState(userId);
+  if (state === "friend") return `<button class="secondary-button" type="button" data-action="friend-remove" data-user-id="${escapeHtml(userId)}">Remove friend</button>`;
+  if (state === "outgoing") return `<button class="secondary-button" type="button" data-action="friend-cancel" data-user-id="${escapeHtml(userId)}">Request sent · Cancel</button>`;
+  if (state === "incoming") return `<button class="primary-button" type="button" data-action="friend-accept" data-user-id="${escapeHtml(userId)}">Accept friend</button><button class="secondary-button" type="button" data-action="friend-decline" data-user-id="${escapeHtml(userId)}">Decline</button>`;
+  return `<button class="primary-button" type="button" data-action="friend-add" data-user-id="${escapeHtml(userId)}">＋ Add friend</button>`;
+}
+
+function handleLocalFriendAction(action, userId) {
+  if (action === "friend-message") { openMessageConversation(userId); return; }
+  if (action === "friend-profile") { openMemberProfile(userId); return; }
+  const me = currentUser().id;
+  const person = PEOPLE[userId];
+  if (!person || userId === me) return;
+  const pairIndex = friendRequests.findIndex((item) =>
+    (item.requesterId === me && item.addresseeId === userId) || (item.requesterId === userId && item.addresseeId === me));
+  const pair = pairIndex >= 0 ? friendRequests[pairIndex] : null;
+  const previous = pair ? { ...pair } : null;
+  let message = "";
+  if (action === "friend-add") {
+    if (pair?.status === "pending" && pair.requesterId === userId) {
+      pair.status = "accepted"; message = "You're now friends.";
+    } else if (pair) {
+      return;
+    } else {
+      friendRequests.push({ requesterId: me, addresseeId: userId, status: "pending", createdAt: new Date().toISOString() });
+      message = "Friend request sent.";
+    }
+  } else if (action === "friend-accept") {
+    if (!pair || pair.addresseeId !== me) return;
+    pair.status = "accepted"; message = "You're now friends.";
+  } else if (action === "friend-decline" || action === "friend-cancel" || action === "friend-remove") {
+    if (pairIndex >= 0) friendRequests.splice(pairIndex, 1);
+    message = action === "friend-decline" ? "Friend request declined." : action === "friend-cancel" ? "Friend request cancelled." : "Friend removed.";
+  } else return;
+  const snapshot = friendRequests.map((item) => ({ ...item }));
+  if (!persistFriendRequests()) {
+    friendRequests = previous ? snapshot.map((item) => (item.requesterId === previous.requesterId && item.addresseeId === previous.addresseeId ? previous : item)) : snapshot;
+    return;
+  }
+  if (action === "friend-add" && pair?.status !== "accepted" && !previous?.status) addLocalNotification(userId, "friend_request", "sent you a friend request");
+  if ((action === "friend-accept" || (action === "friend-add" && previous?.status === "pending")) && pair?.status === "accepted") addLocalNotification(pair.requesterId, "friend_accept", "accepted your friend request");
+  if (message) showToast(message);
+  renderFeed();
+}
+
+function localFriendsPage(root) {
+  const me = currentUser();
+  if (!activeUserId) {
+    root.innerHTML = `<div class="friends-heading"><div><p class="eyebrow">YOUR PEOPLE</p><h1>Friends</h1><p>Add people you know and keep up with them on Gather.</p></div></div><div class="empty-state"><div class="empty-icon">♟</div><strong>Sign in to add friends</strong>Create an account or sign in to send and accept friend requests.<button class="primary-button" type="button" data-action="friends-sign-in">Sign in or create account</button></div>`;
+    return;
+  }
+  const rows = friendRequests
+    .filter((item) => item.requesterId === me.id || item.addresseeId === me.id)
+    .map((item) => {
+      const otherId = item.requesterId === me.id ? item.addresseeId : item.requesterId;
+      return { otherId, status: item.status, direction: item.requesterId === me.id ? "outgoing" : "incoming" };
+    })
+    .filter((item) => PEOPLE[item.otherId]);
+  const accepted = rows.filter((item) => item.status === "accepted");
+  const incoming = rows.filter((item) => item.status === "pending" && item.direction === "incoming");
+  const outgoing = rows.filter((item) => item.status === "pending" && item.direction === "outgoing");
+  const card = (row, extra) => `
+    <article class="friend-card card" data-friend-id="${escapeHtml(row.otherId)}">
+      ${avatar(row.otherId)}
+      <div class="friend-info"><strong>${escapeHtml(PEOPLE[row.otherId].name)}</strong><small>${row.status === "accepted" ? "Friend" : row.direction === "incoming" ? "Wants to be friends" : "Friend request sent"}</small>
+        <div class="friend-actions">
+          <button class="secondary-button" type="button" data-action="friend-message" data-user-id="${escapeHtml(row.otherId)}">Message</button>
+          <button class="secondary-button" type="button" data-action="friend-profile" data-user-id="${escapeHtml(row.otherId)}">View profile</button>
+          ${extra}
+        </div>
+      </div>
+    </article>`;
+  const query = friendQuery.trim().toLowerCase();
+  const searchMatches = accounts
+    .filter((account) => account.id !== me.id && (!query || account.name.toLowerCase().includes(query)))
+    .filter((account) => query || !localFriendState(account.id));
+  const searchCards = searchMatches.map((account) => `
+    <article class="friend-card card" data-search-user-id="${escapeHtml(account.id)}">
+      ${avatar(account.id)}
+      <div class="friend-info"><strong>${escapeHtml(account.name)}</strong><small>Gather member</small>
+        <div class="friend-actions">${localFriendButton(account.id)}</div>
+      </div>
+    </article>`).join("");
+  root.innerHTML = `
+    <div class="friends-heading"><div><p class="eyebrow">YOUR PEOPLE</p><h1>Friends</h1><p>Find people on Gather and add each other as friends.</p></div></div>
+    <div class="marketplace-toolbar"><input id="friend-search-input" type="search" autocomplete="off" placeholder="Search members by name" aria-label="Search members by name" value="${escapeHtml(friendQuery)}"></div>
+    <div class="friends-grid">${searchCards || `<p class="friends-empty">${accounts.length > 1 ? "No members match that name." : "No other members on this device yet. Create another account to add each other as friends."}</p>`}</div>
+    ${incoming.length ? `<h2 class="friends-section-title">Friend requests (${incoming.length})</h2><div class="friends-grid">${incoming.map((item) => card(item, `<button class="primary-button" type="button" data-action="friend-accept" data-user-id="${escapeHtml(item.otherId)}">Accept</button><button class="secondary-button" type="button" data-action="friend-decline" data-user-id="${escapeHtml(item.otherId)}">Decline</button>`)).join("")}</div>` : ""}
+    ${outgoing.length ? `<h2 class="friends-section-title">Sent requests</h2><div class="friends-grid">${outgoing.map((item) => card(item, `<button class="secondary-button" type="button" data-action="friend-cancel" data-user-id="${escapeHtml(item.otherId)}">Cancel</button>`)).join("")}</div>` : ""}
+    <h2 class="friends-section-title">Your friends (${accepted.length})</h2>
+    ${accepted.length ? `<div class="friends-grid">${accepted.map((item) => card(item, `<button class="secondary-button" type="button" data-action="friend-remove" data-user-id="${escapeHtml(item.otherId)}">Remove</button>`)).join("")}</div>` : `<p class="friends-empty">No friends yet. Search for someone above to send a friend request.</p>`}
+  `;
+}
+
+function localMarketplacePage(root) {
+  if (!activeUserId) {
+    root.innerHTML = `<div class="marketplace-heading"><div><p class="eyebrow">BUY &amp; SELL</p><h1>Marketplace</h1><p>Buy and sell things with people nearby.</p></div></div><div class="empty-state"><div class="empty-icon">▧</div><strong>Sign in to explore Marketplace</strong>Create an account or sign in to browse and post listings.<button class="primary-button" type="button" data-action="marketplace-sign-in">Sign in or create account</button></div>`;
+    return;
+  }
+  const me = currentUser().id;
+  const query = marketplaceQuery.trim().toLowerCase();
+  const visible = marketplaceListings.filter((item) => {
+    if (marketplaceCategory !== "all" && item.category !== marketplaceCategory) return false;
+    if (!query) return true;
+    return `${item.title} ${item.description || ""} ${item.location || ""}`.toLowerCase().includes(query);
+  });
+  const cards = visible.map((item) => {
+    const isSeller = item.sellerId === me;
+    const photos = localListingPhotos(item);
+    return `<article class="listing-card card" data-listing-id="${escapeHtml(item.id)}">
+      <div class="listing-photo">${photos[0] ? `<img src="${escapeHtml(photos[0])}" alt="">` : "▧"}${photos.length > 1 ? `<span class="listing-photo-count">${photos.length} photos</span>` : ""}</div>
+      <div class="listing-body">
+        ${item.status === "sold" ? `<span class="listing-sold-badge">SOLD</span>` : ""}
+        <h2>${escapeHtml(item.title)}</h2>
+        <span class="listing-price ${item.status === "sold" ? "sold" : ""}">${formatListingPrice(item.price, item.currency)}</span>
+        <span class="listing-meta">${escapeHtml({ electronics: "Electronics", furniture: "Furniture", clothing: "Clothing", home: "Home & garden", books: "Books", sports: "Sports", services: "Services", vehicles: "Vehicles", other: "Other" }[item.category] || "Other")}${item.location ? ` · ${escapeHtml(item.location)}` : ""} · by ${escapeHtml(PEOPLE[item.sellerId]?.name || "Gather member")}</span>
+        ${photos.length > 1 ? `<div class="listing-gallery">${photos.map((photo) => `<img src="${escapeHtml(photo)}" alt="">`).join("")}</div>` : ""}
+        ${item.description ? `<p class="listing-description">${escapeHtml(item.description)}</p>` : ""}
+        <div class="listing-actions">
+          ${isSeller ? `<button class="secondary-button" type="button" data-action="listing-toggle" data-listing-id="${escapeHtml(item.id)}">${item.status === "sold" ? "Mark available" : "Mark sold"}</button>` : `<button class="primary-button" type="button" data-action="listing-message" data-seller-id="${escapeHtml(item.sellerId)}">Message seller</button>`}
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+  root.innerHTML = `
+    <div class="marketplace-heading"><div><p class="eyebrow">BUY &amp; SELL</p><h1>Marketplace</h1><p>Buy and sell things with people nearby.</p></div><button class="primary-button" type="button" data-action="listing-create">＋ Sell something</button></div>
+    <div class="marketplace-toolbar">
+      <input id="marketplace-search-input" type="search" autocomplete="off" placeholder="Search Marketplace" aria-label="Search Marketplace" value="${escapeHtml(marketplaceQuery)}">
+      <select id="marketplace-category-filter" aria-label="Category">
+        <option value="all" ${marketplaceCategory === "all" ? "selected" : ""}>All categories</option>
+        ${["electronics", "furniture", "clothing", "home", "books", "sports", "services", "vehicles", "other"].map((value) => `<option value="${value}" ${marketplaceCategory === value ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}
+      </select>
+    </div>
+    ${visible.length ? `<div class="marketplace-grid">${cards}</div>` : `<div class="empty-state"><div class="empty-icon">▧</div><strong>No listings yet</strong>${marketplaceListings.length ? "Try another search or category." : "Be the first to list something for sale."}</div>`}
+  `;
+}
+
+function localDatingProfile() {
+  const user = currentUser();
+  return user.datingProfile || null;
+}
+
+function localDatingPage(root) {
+  if (!activeUserId) {
+    root.innerHTML = `<div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>Meet people around your region who are looking for someone too.</p></div></div><div class="empty-state"><div class="empty-icon">♡</div><strong>Sign in to join dating</strong>Create an account or sign in to set up your dating profile.<button class="primary-button" type="button" data-action="dating-sign-in">Sign in or create account</button></div>`;
+    return;
+  }
+  const user = currentUser();
+  const dp = localDatingProfile();
+  const active = Boolean(dp?.is_active);
+  if (!datingRegion) datingRegion = user.state_location || user.home_location || "";
+  const profileForm = `
+    <section class="dating-intro card">
+      <h2>${active ? "Your dating profile" : "Join Gather Dating"}</h2>
+      <p>${active ? "You're visible to other members looking for someone near your region. Update your details anytime." : "Turn on dating to be discovered by people around your region and to see who's nearby. Only members who have joined dating can see each other."}</p>
+      <form id="dating-profile-form" class="dating-form">
+        <div class="dating-form-row">
+          <label>I am<select name="gender">
+            <option value="woman" ${dp?.gender === "woman" ? "selected" : ""}>A woman</option>
+            <option value="man" ${dp?.gender === "man" ? "selected" : ""}>A man</option>
+            <option value="nonbinary" ${dp?.gender === "nonbinary" ? "selected" : ""}>Non-binary</option>
+            <option value="prefer_not_to_say" ${!dp || dp.gender === "prefer_not_to_say" ? "selected" : ""}>Prefer not to say</option>
+          </select></label>
+          <label>Looking for<select name="seeking">
+            <option value="everyone" ${!dp || dp.seeking === "everyone" ? "selected" : ""}>Everyone</option>
+            <option value="women" ${dp?.seeking === "women" ? "selected" : ""}>Women</option>
+            <option value="men" ${dp?.seeking === "men" ? "selected" : ""}>Men</option>
+          </select></label>
+        </div>
+        <div class="dating-form-row">
+          <label>Minimum age<input name="age_min" type="number" min="18" max="120" value="${dp?.age_min || 18}"></label>
+          <label>Maximum age<input name="age_max" type="number" min="18" max="120" value="${dp?.age_max || 99}"></label>
+        </div>
+        <label>Your region<input name="region" maxlength="100" placeholder="State, province, or region" value="${escapeHtml(datingRegion)}"></label>
+        <label>About you and what you're looking for<textarea name="looking_for" maxlength="300" rows="3" placeholder="A little bit about you">${escapeHtml(dp?.looking_for || "")}</textarea></label>
+        <div class="dating-form-actions">
+          <button class="primary-button" type="submit">${active ? "Save profile" : "Join dating"}</button>
+          ${active ? `<button class="secondary-button" type="button" data-action="dating-leave">Leave dating</button>` : ""}
+        </div>
+      </form>
+    </section>`;
+  if (!active) {
+    root.innerHTML = `<div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>Meet people around your region who are looking for someone too.</p></div></div>${profileForm}`;
+    return;
+  }
+  const query = datingRegion.trim().toLowerCase();
+  const visible = accounts.filter((account) => account.id !== user.id && account.datingProfile?.is_active).filter((account) => {
+    const p = account.datingProfile;
+    if (datingMatchesOnly && !(p.likedBy?.includes(user.id) && dp.likedBy?.includes(account.id))) return false;
+    const regionText = `${account.state_location || ""} ${account.home_location || ""} ${p.region || ""}`.toLowerCase();
+    return !query || regionText.includes(query);
+  });
+  const cards = visible.map((account) => {
+    const p = account.datingProfile;
+    const likedByMe = (dp.likedBy || []).includes(account.id);
+    const likedMe = (p.likedBy || []).includes(user.id);
+    const isMatch = likedByMe && likedMe;
+    return `<article class="dating-card card" data-dating-user-id="${escapeHtml(account.id)}">
+      <div class="dating-card-top">${avatar(account.id)}<div><h2>${escapeHtml(account.name)}</h2><span class="dating-card-meta">${[account.home_location || p.region || "", account.state_location || ""].filter(Boolean).map(escapeHtml).join(" · ") || "Location not shared"}</span></div></div>
+      ${p.looking_for ? `<p class="dating-card-bio">${escapeHtml(p.looking_for)}</p>` : ""}
+      <div class="dating-card-actions">
+        ${isMatch ? `<button class="primary-button" type="button" data-action="dating-message" data-user-id="${escapeHtml(account.id)}">Message</button>` : likedByMe ? `<button class="secondary-button" type="button" data-action="dating-unlike" data-user-id="${escapeHtml(account.id)}">Liked · Undo</button>` : `<button class="primary-button" type="button" data-action="dating-like" data-user-id="${escapeHtml(account.id)}">♡ Like</button>`}
+        <button class="secondary-button" type="button" data-action="dating-profile-add" data-user-id="${escapeHtml(account.id)}">${localFriendState(account.id) === "friend" ? "Friends" : likedMe && !isMatch ? "They liked you" : "Add friend"}</button>
+      </div>
+    </article>`;
+  }).join("");
+  root.innerHTML = `
+    <div class="dating-heading"><div><p class="eyebrow">FIND SOMEONE NEAR YOU</p><h1>Dating</h1><p>People around your region who are looking for someone.</p></div></div>
+    ${profileForm}
+    <h2 class="friends-section-title" style="margin-top:22px">People in ${datingRegion.trim() ? escapeHtml(datingRegion.trim()) : "your area"}</h2>
+    <div class="marketplace-toolbar">
+      <input id="dating-region-input" type="search" autocomplete="off" placeholder="Filter by region or city" aria-label="Filter by region or city" value="${escapeHtml(datingRegion)}">
+      <button class="filter-button ${datingMatchesOnly ? "selected" : ""}" type="button" data-action="dating-filter-matches">Matches only</button>
+    </div>
+    ${visible.length ? `<div class="dating-grid">${cards}</div>` : `<div class="empty-state"><div class="empty-icon">♡</div><strong>No one to show yet</strong>${datingRegion.trim() ? "No dating members match your region and filters yet. Try a wider region or check back later." : "Add your region above to discover people near you."}</div>`}
+  `;
+}
+
+function localNotifications() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY));
+    if (Array.isArray(stored)) return stored.filter((item) => item && typeof item.id === "string" && typeof item.userId === "string");
+  } catch (error) {
+    console.warn("Could not load Gather notifications.", error);
+  }
+  return [];
+}
+
+let localNotificationItems = localNotifications();
+
+function persistLocalNotifications() {
+  try {
+    localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(localNotificationItems));
+  } catch (error) {
+    console.warn("Could not save Gather notifications.", error);
+  }
+}
+
+function localNotificationsLoad() {
+  localNotificationItems = localNotifications();
+  renderLocalNotificationBadge();
+}
+
+function localNotificationsForCurrentUser() {
+  const me = currentUser();
+  return localNotificationItems.filter((item) => item.userId === me.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+function localNotificationsUnread() {
+  return localNotificationsForCurrentUser().filter((item) => !item.readAt).length;
+}
+
+function renderLocalNotificationBadge() {
+  const unreadCount = activeUserId ? localNotificationsUnread() : 0;
+  const showBadges = window.GatherSettings.get("showBadges");
+  const visible = unreadCount > 0 && showBadges;
+  const label = unreadCount > 99 ? "99+" : String(unreadCount);
+  for (const id of ["#notifications-count", "#mobile-notifications-count"]) {
+    const element = document.querySelector(id);
+    if (!element) continue;
+    element.textContent = label;
+    element.hidden = !visible;
+  }
+  const badge = document.querySelector("#notifications-unread-badge");
+  if (badge) badge.hidden = !visible;
+  document.querySelector("#notifications-button")?.setAttribute("aria-label", unreadCount ? `Notifications, ${unreadCount} unread` : "Notifications");
+}
+
+function localNotificationActorName() {
+  if (!activeUserId) return "A guest";
+  return currentUser().name.split(/\s+/)[0];
+}
+
+function addLocalNotification(toUserId, kind, body, extra = {}) {
+  if (!activeUserId || !toUserId || toUserId === activeUserId) return;
+  const item = {
+    id: `notification-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    userId: toUserId,
+    actorId: activeUserId,
+    actorName: localNotificationActorName(),
+    kind,
+    body,
+    readAt: null,
+    createdAt: new Date().toISOString(),
+    ...extra,
+  };
+  localNotificationItems = [item, ...localNotifications()];
+  persistLocalNotifications();
+}
+
+function localNotificationTime(value) {
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  if (seconds < 60) return "Just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function localNotificationsPage(root) {
+  if (!activeUserId) {
+    root.innerHTML = `<div class="notifications-heading"><div><p class="eyebrow">STAY IN THE LOOP</p><h1>Notifications</h1><p>Likes, comments, friend requests and messages show up here in real time.</p></div></div><div class="empty-state"><div class="empty-icon">♧</div><strong>Sign in to see notifications</strong>Create an account or sign in to get notified when people interact with you.<button class="primary-button" type="button" data-action="notifications-sign-in">Sign in or create account</button></div>`;
+    return;
+  }
+  const items = localNotificationsForCurrentUser();
+  const rows = items.map((item) => {
+    const kindText = item.kind === "like" ? "liked your post"
+      : item.kind === "comment" ? `commented: “${item.body || ""}”`
+      : item.kind === "friend_request" ? "sent you a friend request"
+      : item.kind === "friend_accept" ? "accepted your friend request"
+      : item.kind === "message" ? `sent you a message: “${item.body || ""}”`
+      : item.kind === "story" ? "shared a new story" : item.body || "interacted with you";
+    const icon = { like: "♥", comment: "▱", friend_request: "♟", friend_accept: "♟", message: "▤", story: "✿" }[item.kind] || "♧";
+    const linkable = item.kind === "message" || item.kind === "friend_request" || item.kind === "friend_accept" || item.postId;
+    const attrs = linkable
+      ? `type="button" class="notification-row ${item.readAt ? "" : "unread"}" data-local-notification-id="${escapeHtml(item.id)}"`
+      : `class="notification-row ${item.readAt ? "" : "unread"}"`;
+    return `<${linkable ? "button" : "div"} ${attrs}>
+      <span class="notification-icon kind-${escapeHtml(item.kind)}" aria-hidden="true">${icon}</span>
+      ${avatar(item.actorId || "unknown")}
+      <span class="notification-copy"><strong>${escapeHtml(item.actorName || PEOPLE[item.actorId]?.name || "Someone")}</strong><span>${escapeHtml(kindText)}</span><small>${escapeHtml(localNotificationTime(item.createdAt))}</small></span>
+      ${item.readAt ? "" : `<span class="notification-dot-unread" aria-label="Unread"></span>`}
+    </${linkable ? "button" : "div"}>`;
+  }).join("");
+  root.innerHTML = `
+    <div class="notifications-heading"><div><p class="eyebrow">STAY IN THE LOOP</p><h1>Notifications</h1><p>Likes, comments, friend requests and messages show up here in real time.</p></div>${items.length ? `<button class="secondary-button" type="button" data-action="notifications-refresh">Refresh</button>` : ""}</div>
+    ${items.length ? `<div class="notifications-list" aria-live="polite">${rows}</div>` : `<div class="notifications-empty"><div class="empty-icon">♧</div><strong>You're all caught up</strong><p>When someone likes your post, comments, adds you as a friend or messages you, it will appear here instantly.</p></div>`}
+  `;
+}
+
+function markLocalNotificationsRead() {
+  let changed = false;
+  localNotificationItems.forEach((item) => {
+    if (item.userId === activeUserId && !item.readAt) { item.readAt = new Date().toISOString(); changed = true; }
+  });
+  if (changed) persistLocalNotifications();
+  renderLocalNotificationBadge();
+}
+
+function openLocalNotification(id) {
+  const item = localNotificationsForCurrentUser().find((entry) => entry.id === id);
+  if (!item) return;
+  markLocalNotificationsRead();
+  if (item.kind === "message" && item.actorId) { openMessageConversation(item.actorId); return; }
+  if (item.kind === "friend_request" || item.kind === "friend_accept") {
+    navigateLocalTo("friends");
+    return;
+  }
+  if (item.kind === "story" && item.actorId) { navigateLocalTo("feed"); openStoryViewer(item.actorId); return; }
+  if (item.postId) { pendingSharedPostId = item.postId; navigateLocalTo("feed"); return; }
+  if (item.actorId) openMemberProfile(item.actorId);
+}
+
+function localListingPhotos(item) {
+  const list = Array.isArray(item.imageData) ? item.imageData : item.imageData ? [item.imageData] : [];
+  return list.filter((data) => data && /^data:image\/jpeg;base64,/.test(data));
+}
+
+function renderLocalListingPhotoPreview() {
+  const preview = document.querySelector("#listing-photo-preview");
+  preview.hidden = !pendingListingImageData.length;
+  preview.innerHTML = pendingListingImageData.length
+    ? `<div class="listing-photo-grid">${pendingListingImageData.map((data, index) => `<div class="listing-photo-item"><img src="${escapeHtml(data)}" alt="Listing photo ${index + 1}"><button type="button" class="remove-listing-photo" data-index="${index}" aria-label="Remove photo ${index + 1}">×</button>${index === 0 ? `<span class="listing-photo-main">COVER</span>` : ""}</div>`).join("")}</div>`
+    : "";
+}
+
+function localListingDialogOpen() {
+  if (!activeUserId) {
+    openAccountDialog();
+    showToast("Sign in to list something for sale.");
+    return;
+  }
+  const form = document.querySelector("#listing-form");
+  form.reset();
+  pendingListingImageData = [];
+  renderLocalListingPhotoPreview();
+  document.querySelector("#listing-dialog").showModal();
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -441,15 +894,53 @@ function findComment(comments, commentId) {
   return null;
 }
 
+const commentReactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🎉", "🔥", "👏"];
+
+const marketplaceCurrencies = {
+  USD: { symbol: "$", decimals: 2 }, EUR: { symbol: "€", decimals: 2 }, GBP: { symbol: "£", decimals: 2 },
+  NGN: { symbol: "₦", decimals: 2 }, GHS: { symbol: "GH₵", decimals: 2 }, KES: { symbol: "KSh", decimals: 2 },
+  ZAR: { symbol: "R", decimals: 2 }, CAD: { symbol: "CA$", decimals: 2 }, AUD: { symbol: "A$", decimals: 2 },
+  INR: { symbol: "₹", decimals: 2 }, JPY: { symbol: "¥", decimals: 0 }, CNY: { symbol: "¥", decimals: 2 },
+  BRL: { symbol: "R$", decimals: 2 }, AED: { symbol: "AED ", decimals: 2 }, CHF: { symbol: "CHF ", decimals: 2 },
+  SEK: { symbol: "kr ", decimals: 2 }, PHP: { symbol: "₱", decimals: 2 }, IDR: { symbol: "Rp ", decimals: 0 },
+};
+
+function formatListingPrice(price, currency) {
+  if (price == null || price === "") return "Free / make offer";
+  const code = marketplaceCurrencies[currency] ? currency : "USD";
+  const { symbol, decimals } = marketplaceCurrencies[code];
+  const value = Number(price);
+  if (!Number.isFinite(value)) return `${code} ${price}`;
+  const formatted = value.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return `${symbol}${formatted}`;
+}
+
+function commentReactionSummary(comment) {
+  const counts = new Map();
+  const me = activeUserId;
+  (comment.reactions || []).forEach((reaction) => {
+    const entry = counts.get(reaction.emoji) || { emoji: reaction.emoji, count: 0, mine: false };
+    entry.count += 1;
+    if (me && reaction.person === me) entry.mine = true;
+    counts.set(reaction.emoji, entry);
+  });
+  return [...counts.values()];
+}
+
 function renderComment(comment, nested = false) {
   const commenter = PEOPLE[comment.person] || UNKNOWN_PERSON;
   const isOwner = comment.person === currentUser().id;
   const replies = nested ? "" : (comment.replies || []).map((reply) => renderComment(reply, true)).join("");
   const replyButton = nested ? "" : `<button type="button" class="text-button" data-action="reply-comment">Reply</button>`;
   const editButton = isOwner ? `<button type="button" class="text-button" data-action="edit-comment">Edit</button>` : "";
+  const summary = commentReactionSummary(comment);
+  const chips = summary.map((entry) => `<button type="button" class="comment-reaction-chip ${entry.mine ? "mine" : ""}" data-action="toggle-reaction" data-emoji="${escapeHtml(entry.emoji)}" aria-label="React with ${escapeHtml(entry.emoji)}" aria-pressed="${entry.mine}">${escapeHtml(entry.emoji)}<span>${entry.count}</span></button>`).join("");
+  const picker = `<button type="button" class="text-button comment-react-toggle" data-action="open-reaction-picker" aria-label="React to ${escapeHtml(commenter.name)}'s comment" aria-expanded="false">☺ React</button>
+    <div class="comment-reaction-picker" hidden>${commentReactionEmojis.map((emoji) => `<button type="button" data-action="toggle-reaction" data-emoji="${escapeHtml(emoji)}" aria-label="React with ${escapeHtml(emoji)}">${emoji}</button>`).join("")}</div>`;
   return `<div class="comment-item ${nested ? "comment-reply" : ""}" data-comment-id="${escapeHtml(comment.id)}">
     ${avatar(comment.person)}<div class="comment-bubble"><strong><button class="profile-link" type="button" data-user-profile-id="${escapeHtml(comment.person)}">${escapeHtml(commenter.name)}</button></strong>${escapeHtml(comment.text)}</div>
-    ${replyButton || editButton ? `<div class="comment-controls">${replyButton}${editButton}</div>` : ""}
+    ${replyButton || editButton || picker ? `<div class="comment-controls">${replyButton}${editButton}${picker}</div>` : ""}
+    ${summary.length ? `<div class="comment-reactions" aria-label="Reactions">${chips}</div>` : ""}
     <form class="comment-edit-form" hidden><textarea name="edit-comment" maxlength="240" aria-label="Edit your comment">${escapeHtml(comment.text)}</textarea><div class="edit-actions"><button type="button" class="text-button" data-action="cancel-comment-edit">Cancel</button><button type="submit" class="primary-button">Save</button></div></form>
     ${nested ? "" : `<form class="comment-reply-form" hidden><textarea name="reply" maxlength="240" aria-label="Reply to ${escapeHtml(commenter.name)}" placeholder="Write a reply..."></textarea><div class="edit-actions"><button type="button" class="text-button" data-action="cancel-comment-reply">Cancel</button><button type="submit" class="primary-button">Reply</button></div></form>`}
     ${replies ? `<div class="comment-replies">${replies}</div>` : ""}
@@ -470,6 +961,33 @@ function postOwnerControls(post, context, isOwner, currentUserId) {
   return `<div class="owner-controls">${repostControl}<button type="button" data-action="archive-post">Archive</button><button type="button" data-action="move-to-bin">Move to bin</button></div>`;
 }
 
+function renderLocalPostMedia(post, authorName) {
+  const items = [];
+  if (Array.isArray(post.media) && post.media.length) {
+    post.media.forEach((item) => {
+      if (item.type === "video") {
+        const url = item.url || (item.videoId ? localVideoObjectUrls.get(item.videoId) : "");
+        items.push(url
+          ? `<div class="post-media-item post-video"><video src="${escapeHtml(url)}" controls preload="metadata" playsinline aria-label="Video shared by ${escapeHtml(authorName)}"></video></div>`
+          : `<div class="post-media-item post-video"><p>${item.videoMissing ? "Video unavailable in this browser." : "Loading video..."}</p></div>`);
+      } else if (item.imageData && /^data:image\/(?:jpeg|png|webp);base64,/.test(item.imageData)) {
+        items.push(`<div class="post-media-item uploaded-image"><img src="${escapeHtml(item.imageData)}" alt="Photo shared by ${escapeHtml(authorName)}" loading="lazy"></div>`);
+      }
+    });
+    if (items.length) return `<div class="post-media post-media-count-${Math.min(items.length, 4)}" data-media-count="${items.length}">${items.join("")}</div>`;
+  }
+  if (post.mediaType === "video" && post.videoId) {
+    const url = post.videoUrl || localVideoObjectUrls.get(post.videoId) || "";
+    return url
+      ? `<div class="post-media post-media-count-1"><div class="post-media-item post-video"><video src="${escapeHtml(url)}" controls preload="metadata" playsinline aria-label="Video shared by ${escapeHtml(authorName)}"></video></div></div>`
+      : `<div class="post-media post-media-count-1"><div class="post-media-item post-video"><p>${post.videoMissing ? "Video unavailable in this browser." : "Loading video..."}</p></div></div>`;
+  }
+  if (post.imageData && /^data:image\/(?:jpeg|png|webp);base64,/.test(post.imageData)) {
+    return `<div class="post-media post-media-count-1"><div class="post-media-item uploaded-image"><img src="${escapeHtml(post.imageData)}" alt="Photo shared by ${escapeHtml(authorName)}"></div></div>`;
+  }
+  return post.image ? `<div class="post-image post-image-${escapeHtml(post.image)}"><span class="post-image-label">${escapeHtml(post.imageLabel || "")}</span></div>` : "";
+}
+
 function renderPost(post, context = "feed") {
   const person = PEOPLE[post.person] || UNKNOWN_PERSON;
   const isOwner = post.person === currentUser().id && !post.repostOf;
@@ -484,13 +1002,7 @@ function renderPost(post, context = "feed") {
   const retentionNote = managed
     ? `<p class="post-retention-note">Permanently deleted in ${daysUntilPostPurge(post)} ${daysUntilPostPurge(post) === 1 ? "day" : "days"}.</p>`
     : "";
-  const image = post.mediaType === "video" && post.videoId
-    ? post.videoUrl
-      ? `<div class="post-image post-video"><video src="${escapeHtml(post.videoUrl)}" controls preload="metadata" playsinline aria-label="Video shared by ${escapeHtml(person.name)}"></video></div>`
-      : `<div class="post-image post-video"><p>${post.videoMissing ? "Video unavailable in this browser." : "Loading video..."}</p></div>`
-    : post.imageData && /^data:image\/(?:jpeg|png|webp);base64,/.test(post.imageData)
-      ? `<div class="post-image uploaded-image"><img src="${escapeHtml(post.imageData)}" alt="Photo shared by ${escapeHtml(person.name)}"></div>`
-      : post.image ? `<div class="post-image post-image-${escapeHtml(post.image)}"><span class="post-image-label">${escapeHtml(post.imageLabel || "")}</span></div>` : "";
+  const image = renderLocalPostMedia(post, person.name);
   const likes = Number(post.likes) || 0;
   return `<article class="post-card card" data-post-id="${escapeHtml(post.id)}">
     ${repostedBy ? `<div class="repost-banner">${avatar(post.repostedBy)}<strong>${escapeHtml(repostedBy.name)}</strong> reposted</div>` : ""}
@@ -499,7 +1011,7 @@ function renderPost(post, context = "feed") {
     <form class="post-edit-form" hidden>
       <textarea name="edit-text" maxlength="5000" aria-label="Edit your post">${escapeHtml(post.text)}</textarea>
       <div class="edit-image-preview"></div>
-      <div class="edit-image-row">${post.imageData || post.videoId ? `<button type="button" class="text-button" data-action="remove-image">Remove media</button>` : ""}<label class="text-button">Change photo or video<input type="file" name="edit-image" accept="image/*,video/mp4,video/webm" class="visually-hidden"></label></div>
+      <div class="edit-image-row">${(Array.isArray(post.media) && post.media.length) || post.imageData || post.videoId ? `<button type="button" class="text-button" data-action="remove-image">Remove media</button>` : ""}<label class="text-button">Change photo or video<input type="file" name="edit-image" accept="image/*,video/mp4,video/webm" class="visually-hidden"></label></div>
       <div class="edit-actions"><button type="button" class="text-button" data-action="cancel-edit">Cancel</button><button type="submit" class="primary-button">Save edit</button></div>
     </form>
     <div class="post-stats"><span class="reaction-summary">${likes ? `<span class="reaction-dot">♥</span>${likes} ${likes === 1 ? "little love" : "little loves"}` : "Be the first to react"}</span><span>${commentCount} comments&nbsp;&nbsp;·&nbsp;&nbsp;${repostCount} reposts</span></div>
@@ -522,11 +1034,7 @@ function openMemberProfile(userId) {
     return;
   }
   viewedProfileUserId = userId;
-  activeView = "profile";
-  activeFilter = "all";
-  searchTerm = "";
-  document.querySelector("#search-input").value = "";
-  renderFeed();
+  navigateLocalTo("profile", { profileId: userId });
 }
 
 function renderProfilePage() {
@@ -552,7 +1060,7 @@ function renderProfilePage() {
         <h2>${escapeHtml(user.name)}</h2>
         <p>${ownPosts.length} ${ownPosts.length === 1 ? "post" : "posts"}</p>
       </div>
-      ${isOwnProfile ? `<button id="profile-page-edit" class="primary-button" type="button" data-action="edit-profile">${activeUserId ? "Edit profile" : "Sign in to edit"}</button>` : `<button class="secondary-button" type="button" data-action="message-member" data-message-user-id="${escapeHtml(userId)}">Message</button>`}
+      ${isOwnProfile ? `<button id="profile-page-edit" class="primary-button" type="button" data-action="edit-profile">${activeUserId ? "Edit profile" : "Sign in to edit"}</button>` : `<div class="profile-overview-actions"><button class="secondary-button" type="button" data-action="message-member" data-message-user-id="${escapeHtml(userId)}">Message</button>${localFriendButton(userId)}</div>`}
     </div>
     ${bio ? `<p class="profile-bio">${escapeHtml(bio)}</p>` : ""}
   `;
@@ -763,6 +1271,123 @@ function openStoryViewer(userId) {
   if (activeStoriesFor(userId).length) document.querySelector("#story-viewer-dialog").showModal();
 }
 
+function renderLocalSearchResults(root) {
+  const query = searchTerm.trim();
+  if (!query) {
+    const NewsUI = window.GatherNewsUI;
+    const items = window.GatherNews?.getItems() || [];
+    const topics = window.GatherNews?.trendingTopics(items) || [];
+    const stories = [...items].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 12);
+    root.innerHTML = NewsUI ? `
+      <section class="search-section"><h2>Trending topics</h2><div class="news-trending-row">${topics.slice(0, 8).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>
+      <section class="search-section"><h2>Latest headlines</h2><div class="search-news-grid">${stories.map((item) => NewsUI.newsCard(item)).join("") || `<p class="search-empty">No headlines right now.</p>`}</div></section>
+      <section class="search-section"><h2>Find people</h2><p class="search-empty">Type a name in the search box above to find Gather members and add them as friends.</p></section>
+    ` : "";
+    return;
+  }
+  const news = window.GatherNews ? window.GatherNews.search(query) : [];
+  const newsHtml = window.GatherNewsUI?.newsSearchHtml ? window.GatherNewsUI.newsSearchHtml(query) : "";
+  const q = query.toLowerCase();
+  const members = accounts.filter((account) => account.id !== currentUser().id &&
+    `${account.name} ${account.bio || ""} ${account.home_location || ""} ${account.state_location || ""}`.toLowerCase().includes(q));
+  const peopleHtml = !activeUserId
+    ? `<p class="search-empty">Sign in to find and add Gather members.</p>`
+    : members.length
+      ? `<div class="search-people-grid">${members.map((account) => `<article class="friend-card card" data-search-user-id="${escapeHtml(account.id)}">
+          ${avatar(account.id)}
+          <div class="friend-info"><strong>${escapeHtml(account.name)}</strong><small>Gather member</small>
+            <div class="friend-actions">
+              <button class="secondary-button" type="button" data-action="search-member-profile" data-user-id="${escapeHtml(account.id)}">View profile</button>
+              ${localFriendButton(account.id)}
+            </div>
+          </div>
+        </article>`).join("")}</div>`
+      : `<p class="search-empty">No members match “${escapeHtml(query)}”.</p>`;
+  const postMatches = posts.filter(isActivePost).filter((post) =>
+    `${PEOPLE[post.person]?.name || ""} ${post.text} ${commentText(post.comments)}`.toLowerCase().includes(q));
+  const postsHtml = !activeUserId
+    ? `<p class="search-empty">Sign in to search posts from your people.</p>`
+    : postMatches.length
+      ? `<div class="search-posts">${postMatches.map((post) => renderPost(post)).join("")}</div>`
+      : `<p class="search-empty">No posts match “${escapeHtml(query)}”.</p>`;
+  root.innerHTML = `
+    <div class="search-results-heading">
+      <div><h2 class="search-results-title">Results for “${escapeHtml(query)}”</h2></div>
+      <button class="secondary-button" type="button" data-action="clear-search">Clear search</button>
+    </div>
+    <section class="search-section"><h2>World news <span>${news.length}</span></h2>${newsHtml}</section>
+    <section class="search-section"><h2>People <span>${activeUserId ? members.length : 0}</span></h2>${peopleHtml}</section>
+    <section class="search-section"><h2>Posts</h2>${postsHtml}</section>
+  `;
+}
+
+let localViewHistory = [];
+let localNavigatingHistory = false;
+
+function currentLocalRoute() {
+  return { view: activeView, filter: activeFilter, search: searchTerm, profileId: activeView === "profile" ? viewedProfileUserId || currentUser().id : null };
+}
+
+function updateLocalBackButton() {
+  const button = document.querySelector("#back-button");
+  const visible = activeView !== "feed";
+  if (button) button.hidden = !visible;
+  document.body.classList.toggle("back-visible", visible);
+}
+
+function rememberLocalRoute(previous) {
+  if (localNavigatingHistory || !previous) return;
+  if (previous.view === activeView && previous.search === searchTerm) return;
+  localViewHistory.push(previous);
+  if (localViewHistory.length > 40) localViewHistory.shift();
+}
+
+function restoreLocalRoute(route) {
+  localNavigatingHistory = true;
+  activeView = route.view || "feed";
+  activeFilter = route.filter || (activeView === "saved" ? "saved" : "all");
+  searchTerm = route.search || "";
+  const input = document.querySelector("#search-input");
+  if (input) input.value = searchTerm;
+  if (activeView === "profile") viewedProfileUserId = route.profileId || currentUser().id;
+  document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
+  renderFeed();
+  localNavigatingHistory = false;
+}
+
+function goLocalBack() {
+  const previous = localViewHistory.pop();
+  if (previous) {
+    restoreLocalRoute(previous);
+    return;
+  }
+  activeView = "feed";
+  activeFilter = "all";
+  searchTerm = "";
+  const input = document.querySelector("#search-input");
+  if (input) input.value = "";
+  document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
+  renderFeed();
+}
+
+function navigateLocalTo(view, { filter = null, search = null, profileId = null, remember = true } = {}) {
+  const previous = currentLocalRoute();
+  if (remember) rememberLocalRoute(previous);
+  activeView = view;
+  activeFilter = filter ?? (view === "saved" ? "saved" : "all");
+  searchTerm = search ?? "";
+  const input = document.querySelector("#search-input");
+  if (input) input.value = searchTerm;
+  if (view === "communities") {
+    activeCommunityId = null;
+    activeCommunityRolesOpen = false;
+  }
+  if (view === "profile") viewedProfileUserId = profileId || currentUser().id;
+  document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
+  document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
+  renderFeed();
+}
+
 function renderFeed() {
   purgeExpiredLocalPosts();
   renderStories();
@@ -774,37 +1399,70 @@ function renderFeed() {
   const feed = document.querySelector("#feed");
   const filtered = visiblePosts();
   if (!filtered.length) {
-    const message = searchTerm ? "Try another search to find a moment." : activeView === "saved" || activeFilter === "saved" ? "Save a post and it will be waiting here." : "Check back soon for something new.";
+    const message = activeView === "saved" || activeFilter === "saved" ? "Save a post and it will be waiting here." : "Check back soon for something new.";
     feed.innerHTML = `<div class="empty-state"><div class="empty-icon">✿</div><strong>It's a little quiet here</strong>${message}</div>`;
   } else {
     feed.innerHTML = filtered.map((post) => renderPost(post)).join("");
   }
+  const isSearchView = activeView === "search";
   const savedCount = posts.filter((post) => isActivePost(post) && post.saved).length;
   document.querySelector("#saved-count").textContent = savedCount;
-  document.querySelector("#feed-heading").textContent = searchTerm ? "Search results" : activeView === "saved" || activeFilter === "saved" ? "Saved for later" : activeView === "friends" ? "Your friends" : "From your people";
-  document.querySelector("#feed-subheading").textContent = searchTerm ? `Showing matches for “${searchTerm}”` : activeView === "saved" || activeFilter === "saved" ? "The posts you've tucked away" : "The latest little moments from your friends";
+  document.querySelector("#feed-heading").textContent = activeView === "saved" || activeFilter === "saved" ? "Saved for later" : activeView === "friends" ? "Your friends" : "From your people";
+  document.querySelector("#feed-subheading").textContent = activeView === "saved" || activeFilter === "saved" ? "The posts you've tucked away" : "The latest little moments from your friends";
   const isProfileView = activeView === "profile";
   const isCommunitiesView = activeView === "communities";
   const isSettingsView = activeView === "settings";
   const isMessagesView = activeView === "messages";
   const isGamesView = activeView === "games";
-  document.querySelector("#feed-page").hidden = isProfileView || isCommunitiesView || isSettingsView || isMessagesView || isGamesView;
+  const isMarketplaceView = activeView === "marketplace";
+  const isDatingView = activeView === "dating";
+  const isFriendsView = activeView === "friends";
+  const isNotificationsView = activeView === "notifications";
+  const isFeedView = !isProfileView && !isCommunitiesView && !isSettingsView && !isMessagesView && !isGamesView && !isMarketplaceView && !isDatingView && !isFriendsView && !isNotificationsView && !isSearchView;
+  document.querySelector("#feed-page").hidden = !isFeedView;
+  const searchPage = document.querySelector("#search-page");
+  if (searchPage) {
+    searchPage.hidden = !isSearchView;
+    if (isSearchView) {
+      const query = searchTerm.trim();
+      const title = document.querySelector("#search-page-title");
+      const subtitle = document.querySelector("#search-page-subtitle");
+      if (title) title.textContent = query ? `Results for “${query}”` : "Search Gather";
+      if (subtitle) subtitle.textContent = query ? "World news, people and posts that match your search." : "World headlines, people and posts — all in one place.";
+      const results = document.querySelector("#search-results");
+      if (results) renderLocalSearchResults(results);
+    }
+  }
+  document.querySelector(".layout").classList.toggle("search-mode", isSearchView);
+  updateLocalBackButton();
   document.querySelector("#profile-page").hidden = !isProfileView;
   document.querySelector("#communities-page").hidden = !isCommunitiesView;
   document.querySelector("#settings-page").hidden = !isSettingsView;
   document.querySelector("#messages-page").hidden = !isMessagesView;
   document.querySelector("#games-page").hidden = !isGamesView;
+  document.querySelector("#marketplace-page").hidden = !isMarketplaceView;
+  document.querySelector("#dating-page").hidden = !isDatingView;
+  document.querySelector("#friends-page").hidden = !isFriendsView;
   document.querySelector(".layout").classList.toggle("profile-mode", isProfileView);
   document.querySelector(".layout").classList.toggle("communities-mode", isCommunitiesView);
   document.querySelector(".layout").classList.toggle("settings-mode", isSettingsView);
   document.querySelector(".layout").classList.toggle("messages-mode", isMessagesView);
   document.querySelector(".layout").classList.toggle("games-mode", isGamesView);
+  document.querySelector(".layout").classList.toggle("marketplace-mode", isMarketplaceView);
+  document.querySelector(".layout").classList.toggle("dating-mode", isDatingView);
+  document.querySelector(".layout").classList.toggle("friends-mode", isFriendsView);
+  document.querySelector(".layout").classList.toggle("notifications-mode", isNotificationsView);
   if (isProfileView) renderProfilePage();
   if (isCommunitiesView) renderCommunities();
   if (isSettingsView) renderSettingsPage();
   if (isMessagesView) renderMessagesPage();
   if (isGamesView) window.GatherGames?.render();
+  if (isFriendsView) localFriendsPage(document.querySelector("#friends-page"));
+  if (isMarketplaceView) localMarketplacePage(document.querySelector("#marketplace-page"));
+  if (isDatingView) localDatingPage(document.querySelector("#dating-page"));
+  if (isNotificationsView) { localNotificationsLoad(); localNotificationsPage(document.querySelector("#notifications-page")); markLocalNotificationsRead(); }
   renderUnreadMessageBadge();
+  renderLocalNotificationBadge();
   document.querySelectorAll("[data-view]").forEach((button) => {
     const selected = button.dataset.view === activeView;
     button.classList.toggle("active", selected);
@@ -859,9 +1517,9 @@ function renderUnreadMessageBadge() {
   const count = document.querySelector("#messages-count");
   const mobileCount = document.querySelector("#mobile-messages-count");
   count.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
-  mobileCount.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+  if (mobileCount) mobileCount.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
   count.hidden = unreadCount === 0 || !showBadges;
-  mobileCount.hidden = unreadCount === 0 || !showBadges;
+  if (mobileCount) mobileCount.hidden = unreadCount === 0 || !showBadges;
   document.querySelector("#messages-unread-badge").hidden = unreadCount === 0 || !showBadges;
   document.querySelector("#messages-button").setAttribute(
     "aria-label",
@@ -945,11 +1603,7 @@ function openMessageConversation(userId) {
   activeMessageUserId = userId;
   messageSearchOpen = false;
   document.querySelector("#message-recipient-search").value = "";
-  activeView = "messages";
-  activeFilter = "all";
-  searchTerm = "";
-  document.querySelector("#search-input").value = "";
-  renderFeed();
+  navigateLocalTo("messages");
   markLocalMessagesRead(userId);
   document.querySelector("#message-compose-form")?.elements.body.focus();
 }
@@ -980,6 +1634,7 @@ function sendLocalMessage(event) {
     messages.pop();
     return;
   }
+  addLocalNotification(message.recipient_id, "message", body.slice(0, 120));
   renderFeed();
   document.querySelector("#message-compose-form")?.elements.body.focus();
 }
@@ -1138,6 +1793,8 @@ async function handlePostAction(button) {
     case "like":
       post.liked = !post.liked;
       post.likes = Math.max(0, (Number(post.likes) || 0) + (post.liked ? 1 : -1));
+      if (post.liked && post.repostedBy) addLocalNotification(post.repostedBy, "like", "liked your post", { postId: post.repostOf || post.id });
+      else if (post.liked) addLocalNotification(post.person, "like", "liked your post", { postId: post.id });
       persistPosts();
       renderFeed();
       break;
@@ -1189,6 +1846,31 @@ async function handlePostAction(button) {
         form.hidden = false;
         form.querySelector("textarea").focus();
       }
+      break;
+    }
+    case "open-reaction-picker": {
+      const picker = button.closest(".comment-controls")?.querySelector(".comment-reaction-picker");
+      if (!picker) break;
+      const willOpen = picker.hidden;
+      document.querySelectorAll(".comment-reaction-picker").forEach((element) => { element.hidden = true; });
+      document.querySelectorAll('[data-action="open-reaction-picker"]').forEach((element) => element.setAttribute("aria-expanded", "false"));
+      picker.hidden = !willOpen;
+      button.setAttribute("aria-expanded", String(willOpen));
+      break;
+    }
+    case "toggle-reaction": {
+      if (!activeUserId) { openAccountDialog(); break; }
+      const commentId = button.closest(".comment-item")?.dataset.commentId;
+      const emoji = button.dataset.emoji;
+      const target = commentId && emoji ? findComment(post.comments, commentId) : null;
+      if (!target) break;
+      target.reactions = target.reactions || [];
+      const me = currentUser().id;
+      const mineIndex = target.reactions.findIndex((item) => item.person === me && item.emoji === emoji);
+      if (mineIndex >= 0) target.reactions.splice(mineIndex, 1);
+      else target.reactions.push({ person: me, emoji });
+      persistPosts();
+      renderFeed();
       break;
     }
     case "cancel-comment-reply":
@@ -1265,47 +1947,70 @@ async function handlePostAction(button) {
   }
 }
 
+function renderLocalPostMediaPreview() {
+  const preview = document.querySelector("#image-preview");
+  preview.hidden = !pendingPostMedia.length;
+  preview.innerHTML = pendingPostMedia.length
+    ? `<div class="composer-media-grid">${pendingPostMedia.map((item, index) => `<div class="composer-media-item">${item.type === "video" ? `<video src="${escapeHtml(item.previewUrl)}" muted playsinline aria-label="Video preview"></video>` : `<img src="${escapeHtml(item.data)}" alt="Photo preview">`}<button type="button" class="remove-preview" data-index="${index}" aria-label="Remove ${item.type === "video" ? "video" : "photo"} ${index + 1}">×</button></div>`).join("")}</div>`
+    : "";
+}
+
 document.querySelector("#post-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const textarea = document.querySelector("#post-text");
   const text = textarea.value.trim();
-  if (!text && !pendingImageData && !pendingVideoFile) {
+  if (!text && !pendingPostMedia.length) {
     textarea.focus();
     showToast("Add a little text or choose a photo or video before sharing.");
     return;
   }
-  let videoId = "";
+  const media = [];
   try {
-    if (pendingVideoFile) videoId = await saveLocalVideo(pendingVideoFile);
+    for (const item of pendingPostMedia) {
+      if (item.type === "video") {
+        const videoId = await saveLocalVideo(item.file);
+        media.push({ type: "video", videoId, url: item.previewUrl });
+        localVideoObjectUrls.set(videoId, item.previewUrl);
+      } else {
+        media.push({ type: "image", imageData: item.data });
+      }
+    }
   } catch (error) {
+    media.filter((item) => item.videoId).forEach((item) => removeUnusedLocalVideos([item.videoId]));
     console.error("Could not save the Gather video.", error);
     showToast(error.message || "Your video couldn't be saved in this browser.");
     return;
   }
+  const firstImage = media.find((item) => item.type === "image");
   const post = {
     id: `post-${Date.now()}`, person: currentUser().id, time: "just now", text,
-    ...(videoId
-      ? { videoId, videoUrl: pendingVideoPreviewUrl, mediaType: "video" }
-      : pendingImageData ? { imageData: pendingImageData, mediaType: "image" } : {}),
+    media,
+    mediaType: media[0]?.type === "video" ? "video" : firstImage ? "image" : undefined,
     liked: false, saved: false, comments: [], likes: 0, shares: 0,
   };
   posts.push(post);
-  if (videoId) localVideoObjectUrls.set(videoId, pendingVideoPreviewUrl);
   persistPosts();
   textarea.value = "";
-  pendingImageData = "";
-  pendingVideoFile = null;
-  pendingVideoPreviewUrl = "";
+  pendingPostMedia = [];
   document.querySelector("#post-image").value = "";
   document.querySelector("#image-preview").hidden = true;
   document.querySelector("#image-preview").innerHTML = "";
   document.querySelector("#char-count").textContent = "0 / 5000";
   document.querySelector(".composer").classList.remove("expanded");
-  activeView = "feed";
-  activeFilter = "all";
-  document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
-  renderFeed();
+  navigateLocalTo("feed", { remember: false });
   showToast("Your little moment is out there.");
+});
+document.querySelector("#post-cancel")?.addEventListener("click", () => {
+  document.querySelector("#post-form").reset();
+  document.querySelector("#post-text").value = "";
+  document.querySelector("#post-image").value = "";
+  pendingPostMedia.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+  pendingPostMedia = [];
+  document.querySelector("#image-preview").hidden = true;
+  document.querySelector("#image-preview").innerHTML = "";
+  document.querySelector("#char-count").textContent = "0 / 5000";
+  document.querySelector(".composer").classList.remove("expanded");
+  showToast("Post cancelled.");
 });
 document.querySelector("#story-strip").addEventListener("click", (event) => {
   if (event.target.closest("[data-story-create]")) {
@@ -1364,6 +2069,7 @@ document.querySelector("#story-form").addEventListener("submit", async (event) =
       if (videoId) removeUnusedLocalVideos([videoId]);
       return;
     }
+    accounts.filter((account) => account.id !== activeUserId).forEach((account) => addLocalNotification(account.id, "story", "shared a new story"));
     form.reset();
     document.querySelector("#story-create-dialog").close();
     renderFeed();
@@ -1402,40 +2108,37 @@ document.querySelectorAll(".composer-actions button").forEach((button) => {
   });
 });
 document.querySelector("#post-image").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  try {
-    const preview = document.querySelector("#image-preview");
-    if (file.type.startsWith("video/")) {
-      await window.GatherMedia.validateVideoFile(file);
-      if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-      pendingImageData = "";
-      pendingVideoFile = file;
-      pendingVideoPreviewUrl = URL.createObjectURL(file);
-      preview.innerHTML = `<video src="${escapeHtml(pendingVideoPreviewUrl)}" controls muted playsinline aria-label="Video preview"></video><button type="button" class="remove-preview" aria-label="Remove video">×</button>`;
-    } else {
-      pendingImageData = await imageToDataUrl(file);
-      pendingVideoFile = null;
-      if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-      pendingVideoPreviewUrl = "";
-      preview.innerHTML = `<img src="${escapeHtml(pendingImageData)}" alt="Photo preview"><button type="button" class="remove-preview" aria-label="Remove photo">×</button>`;
-    }
-    preview.hidden = false;
-  } catch (error) {
-    showToast(error.message || "That media couldn't be opened.");
-    event.target.value = "";
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length) return;
+  const room = Math.max(0, 8 - pendingPostMedia.length);
+  if (!room) {
+    showToast("You can add up to 8 photos and videos per post.");
+    return;
   }
+  const accepted = files.slice(0, room);
+  if (files.length > room) showToast(`Only the first ${room} item${room === 1 ? "" : "s"} were added (8 max).`);
+  for (const file of accepted) {
+    try {
+      if (file.type.startsWith("video/")) {
+        await window.GatherMedia.validateVideoFile(file);
+        pendingPostMedia.push({ type: "video", file, previewUrl: URL.createObjectURL(file) });
+      } else {
+        const data = await imageToDataUrl(file);
+        pendingPostMedia.push({ type: "image", data });
+      }
+    } catch (error) {
+      showToast(error.message || "That media couldn't be opened.");
+    }
+  }
+  renderLocalPostMediaPreview();
 });
 document.querySelector("#image-preview").addEventListener("click", (event) => {
-  if (!event.target.closest(".remove-preview")) return;
-  pendingImageData = "";
-  pendingVideoFile = null;
-  if (pendingVideoPreviewUrl) URL.revokeObjectURL(pendingVideoPreviewUrl);
-  pendingVideoPreviewUrl = "";
-  document.querySelector("#post-image").value = "";
-  const preview = document.querySelector("#image-preview");
-  preview.hidden = true;
-  preview.innerHTML = "";
+  const remove = event.target.closest(".remove-preview");
+  if (!remove) return;
+  const [removed] = pendingPostMedia.splice(Number(remove.dataset.index), 1);
+  if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+  renderLocalPostMediaPreview();
 });
 
 document.addEventListener("click", (event) => {
@@ -1481,7 +2184,7 @@ document.addEventListener("submit", async (event) => {
     const form = event.target;
     const text = form.elements["edit-text"].value.trim();
     const videoSelection = pendingEditVideoFiles.get(form);
-    const keepsMedia = (post.imageData || post.videoId) && form.dataset.removeImage !== "true";
+    const keepsMedia = ((Array.isArray(post.media) && post.media.length) || post.imageData || post.videoId) && form.dataset.removeImage !== "true";
     if (!text && !keepsMedia && !form.dataset.editImageData && !videoSelection) {
       showToast("Add some text or a photo or video before saving.");
       return;
@@ -1496,6 +2199,10 @@ document.addEventListener("submit", async (event) => {
       return;
     }
     post.text = text;
+    if (form.dataset.removeImage === "true" && Array.isArray(post.media)) {
+      post.media.forEach((item) => { if (item.videoId) removeUnusedLocalVideos([item.videoId]); });
+      delete post.media;
+    }
     if (form.dataset.removeImage === "true" || form.dataset.editImageData || videoSelection) {
       delete post.imageData;
       delete post.image;
@@ -1553,6 +2260,9 @@ document.addEventListener("submit", async (event) => {
       return;
     }
     parent.replies.push({ id: `comment-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, person: currentUser().id, text, replies: [] });
+    if (post.repostedBy) addLocalNotification(post.repostedBy, "comment", text.slice(0, 120), { postId: post.repostOf || post.id });
+    else addLocalNotification(post.person, "comment", text.slice(0, 120), { postId: post.id });
+    addLocalNotification(parent.person, "comment", text.slice(0, 120), { postId: post.repostOf || post.id });
     persistPosts();
     renderFeed();
     showToast("Your reply was shared.");
@@ -1566,6 +2276,8 @@ document.addEventListener("submit", async (event) => {
   const text = input.value.trim();
   if (!post || !text) return;
   post.comments.push({ id: `comment-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, person: currentUser().id, text, replies: [] });
+  if (post.repostedBy) addLocalNotification(post.repostedBy, "comment", text.slice(0, 120), { postId: post.repostOf || post.id });
+  else addLocalNotification(post.person, "comment", text.slice(0, 120), { postId: post.id });
   persistPosts();
   renderFeed();
   const newCard = document.querySelector(`[data-post-id="${CSS.escape(post.id)}"]`);
@@ -1574,31 +2286,35 @@ document.addEventListener("submit", async (event) => {
 
 document.querySelectorAll(".filter-button").forEach((button) => {
   button.addEventListener("click", () => {
-    activeFilter = button.dataset.filter;
-    activeView = activeFilter === "saved" ? "saved" : "feed";
-    document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item === button));
-    renderFeed();
+    const filter = button.dataset.filter;
+    navigateLocalTo(filter === "saved" ? "saved" : "feed", { filter, remember: false });
   });
 });
 document.querySelectorAll("[data-view]").forEach((button) => {
-  button.addEventListener("click", () => {
-    activeView = button.dataset.view;
-    activeFilter = activeView === "saved" ? "saved" : "all";
-    if (activeView === "communities") {
-      activeCommunityId = null;
-      activeCommunityRolesOpen = false;
-    }
-    if (activeView === "profile") viewedProfileUserId = currentUser().id;
-    searchTerm = "";
-    document.querySelector("#search-input").value = "";
-    document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === activeFilter));
-    document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
-    renderFeed();
-  });
+button.addEventListener("click", () => {
+  const view = button.dataset.view;
+  if (view === "search") {
+    navigateLocalTo("search", { search: "" });
+    document.querySelector("#search-input")?.focus();
+    return;
+  }
+  navigateLocalTo(view);
 });
+});
+window.addEventListener("popstate", () => { if (localViewHistory.length) goLocalBack(); });
+document.querySelector("#back-button")?.addEventListener("click", goLocalBack);
 document.querySelector("#messages-button").addEventListener("click", () => {
-  activeView = "messages";
-  renderFeed();
+navigateLocalTo("messages");
+});
+document.querySelector("#notifications-page").addEventListener("click", (event) => {
+  const action = event.target.closest("[data-action]");
+  if (action) {
+    if (action.dataset.action === "notifications-sign-in") openAccountDialog();
+    if (action.dataset.action === "notifications-refresh") { localNotificationsLoad(); localNotificationsPage(document.querySelector("#notifications-page")); }
+    return;
+  }
+  const row = event.target.closest("[data-local-notification-id]");
+  if (row) openLocalNotification(row.dataset.localNotificationId);
 });
 document.querySelector("#messages-new-button").addEventListener("click", () => {
   messageSearchOpen = true;
@@ -1630,6 +2346,25 @@ window.addEventListener("storage", (event) => {
     messages = loadMessages();
     if (activeView === "messages") renderMessagesPage();
     renderUnreadMessageBadge();
+  }
+  if (event.key === FRIEND_REQUESTS_KEY) {
+    friendRequests = loadFriendRequests();
+    if (activeView === "friends") localFriendsPage(document.querySelector("#friends-page"));
+    if (activeView === "profile") renderFeed();
+  }
+  if (event.key === NOTIFICATIONS_KEY) {
+    localNotificationsLoad();
+    if (activeView === "notifications") {
+      localNotificationsPage(document.querySelector("#notifications-page"));
+      markLocalNotificationsRead();
+    }
+  }
+  if (event.key === MARKETPLACE_KEY) {
+    marketplaceListings = loadMarketplaceListings();
+    if (activeView === "marketplace") localMarketplacePage(document.querySelector("#marketplace-page"));
+  }
+  if (event.key === ACCOUNTS_KEY) {
+    if (activeView === "dating") localDatingPage(document.querySelector("#dating-page"));
   }
 });
 document.querySelector("#communities-page").addEventListener("click", (event) => {
@@ -1789,14 +2524,56 @@ document.querySelector("#community-dialog").addEventListener("click", (event) =>
   if (event.target === event.currentTarget) event.currentTarget.close();
 });
 document.querySelector("#search-input").addEventListener("input", (event) => {
+  const previous = currentLocalRoute();
+  const wasSearch = activeView === "search";
+  if (!wasSearch) {
+    rememberLocalRoute(previous);
+    activeView = "search";
+    activeFilter = "all";
+  }
   searchTerm = event.target.value.trim();
-  activeView = "feed";
-  activeFilter = "all";
   document.querySelectorAll(".filter-button").forEach((item) => item.classList.toggle("selected", item.dataset.filter === "all"));
+  document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
   renderFeed();
 });
+document.querySelector("#search-input").addEventListener("focus", () => {
+  if (activeView !== "search") {
+    rememberLocalRoute(currentLocalRoute());
+    activeView = "search";
+    activeFilter = "all";
+    document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === activeView));
+    renderFeed();
+  }
+});
+document.querySelector("#search-results").addEventListener("click", (event) => {
+  if (event.target.closest("[data-action='clear-search']")) {
+    searchTerm = "";
+    document.querySelector("#search-input").value = "";
+    renderFeed();
+    return;
+  }
+  const profileButton = event.target.closest("[data-action='search-member-profile']");
+  if (profileButton) {
+    openMemberProfile(profileButton.dataset.userId);
+    return;
+  }
+  const friendButton = event.target.closest("[data-action^='friend-']");
+  if (friendButton) {
+    handleLocalFriendAction(friendButton.dataset.action, friendButton.dataset.userId);
+    return;
+  }
+  const button = event.target.closest(".post-card [data-action]");
+  if (button && !event.target.closest(".comment-reaction-picker")) void handlePostAction(button);
+});
 document.querySelector("#account-button").addEventListener("click", openAccountDialog);
+document.querySelector("#brand-refresh").addEventListener("click", (event) => {
+  event.preventDefault();
+  navigateLocalTo("feed", { remember: false });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  showToast("News feed refreshed.");
+});
 document.addEventListener("click", (event) => {
+  if (!event.target.closest("#feed, #profile-posts, #settings-archive-posts, #settings-bin-posts")) return;
   const profileLink = event.target.closest("[data-user-profile-id]");
   if (profileLink) openMemberProfile(profileLink.dataset.userProfileId);
 });
@@ -1806,10 +2583,190 @@ document.querySelector("#profile-page").addEventListener("click", (event) => {
     openMessageConversation(messageButton.dataset.messageUserId);
     return;
   }
+  const friendButton = event.target.closest("[data-action^='friend-']");
+  if (friendButton) {
+    handleLocalFriendAction(friendButton.dataset.action, friendButton.dataset.userId);
+    return;
+  }
   if (event.target.closest("#profile-page-edit")) {
     openAccountDialog();
     if (!activeUserId) showToast("Sign in or create an account to edit your profile.");
   }
+});
+document.querySelector("#friends-page").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  if (button.dataset.action === "friends-sign-in") {
+    openAccountDialog();
+    return;
+  }
+  handleLocalFriendAction(button.dataset.action, button.dataset.userId);
+});
+document.querySelector("#friends-page").addEventListener("input", (event) => {
+  if (event.target.id !== "friend-search-input") return;
+  friendQuery = event.target.value;
+  const position = event.target.selectionStart;
+  localFriendsPage(document.querySelector("#friends-page"));
+  const input = document.querySelector("#friend-search-input");
+  if (input) { input.focus(); if (position != null) input.setSelectionRange(position, position); }
+});
+document.querySelector("#marketplace-page").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  if (action === "marketplace-sign-in") { openAccountDialog(); return; }
+  if (action === "listing-create") { localListingDialogOpen(); return; }
+  if (action === "listing-message") { openMessageConversation(button.dataset.sellerId); return; }
+  if (action === "listing-toggle") {
+    const listing = marketplaceListings.find((item) => item.id === button.dataset.listingId);
+    if (!listing || listing.sellerId !== currentUser().id) return;
+    listing.status = listing.status === "sold" ? "active" : "sold";
+    if (!persistMarketplaceListings()) return;
+    localMarketplacePage(document.querySelector("#marketplace-page"));
+    showToast(listing.status === "sold" ? "Marked as sold." : "Listing is available again.");
+  }
+});
+document.querySelector("#marketplace-page").addEventListener("input", (event) => {
+  if (event.target.id !== "marketplace-search-input") return;
+  marketplaceQuery = event.target.value;
+  const position = event.target.selectionStart;
+  localMarketplacePage(document.querySelector("#marketplace-page"));
+  const input = document.querySelector("#marketplace-search-input");
+  if (input) { input.focus(); if (position != null) input.setSelectionRange(position, position); }
+});
+document.querySelector("#marketplace-page").addEventListener("change", (event) => {
+  if (event.target.id !== "marketplace-category-filter") return;
+  marketplaceCategory = event.target.value;
+  localMarketplacePage(document.querySelector("#marketplace-page"));
+});
+document.querySelector("#dating-page").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  const userId = button.dataset.userId;
+  if (action === "dating-sign-in") { openAccountDialog(); return; }
+  if (action === "dating-filter-matches") { datingMatchesOnly = !datingMatchesOnly; localDatingPage(document.querySelector("#dating-page")); return; }
+  if (action === "dating-message") { openMessageConversation(userId); return; }
+  if (action === "dating-profile-add") { handleLocalFriendAction(localFriendState(userId) === "" ? "friend-add" : "friend-profile", userId); return; }
+  const user = currentUser();
+  if (!user.datingProfile) return;
+  if (action === "dating-leave") {
+    if (!window.confirm("Leave dating? Your profile will be hidden from other members.")) return;
+    user.datingProfile.is_active = false;
+    persistAccounts();
+    localDatingPage(document.querySelector("#dating-page"));
+    showToast("You left dating.");
+    return;
+  }
+  if (action === "dating-like" || action === "dating-unlike") {
+    const other = accounts.find((account) => account.id === userId);
+    if (!other?.datingProfile) return;
+    user.datingProfile.likedBy = user.datingProfile.likedBy || [];
+    other.datingProfile.likedBy = other.datingProfile.likedBy || [];
+    if (action === "dating-like") {
+      if (!user.datingProfile.likedBy.includes(userId)) user.datingProfile.likedBy.push(userId);
+    } else {
+      user.datingProfile.likedBy = user.datingProfile.likedBy.filter((id) => id !== userId);
+    }
+    persistAccounts();
+    localDatingPage(document.querySelector("#dating-page"));
+    if (action === "dating-like") {
+      const mutual = other.datingProfile.likedBy.includes(user.id) && user.datingProfile.likedBy.includes(userId);
+      showToast(mutual ? "It's a match! You can message each other now." : "Like sent.");
+    }
+  }
+});
+document.querySelector("#dating-page").addEventListener("submit", (event) => {
+  if (!event.target.matches("#dating-profile-form")) return;
+  event.preventDefault();
+  if (!activeUserId) { openAccountDialog(); return; }
+  const form = event.target;
+  const user = currentUser();
+  const region = form.elements.region.value.trim();
+  const ageMin = Math.max(18, Number(form.elements.age_min.value) || 18);
+  const ageMax = Math.max(ageMin, Number(form.elements.age_max.value) || 99);
+  datingRegion = region;
+  user.datingProfile = {
+    ...(user.datingProfile || {}),
+    is_active: true,
+    seeking: form.elements.seeking.value,
+    gender: form.elements.gender.value,
+    looking_for: form.elements.looking_for.value.trim(),
+    age_min: ageMin,
+    age_max: ageMax,
+    region,
+    likedBy: user.datingProfile?.likedBy || [],
+  };
+  user.state_location = region || user.state_location;
+  Object.assign(PEOPLE[user.id], { state_location: user.state_location });
+  persistAccounts();
+  localDatingPage(document.querySelector("#dating-page"));
+  showToast("Your dating profile is live.");
+});
+document.querySelector("#dating-page").addEventListener("change", (event) => {
+  if (event.target.id !== "dating-region-input") return;
+  datingRegion = event.target.value.trim();
+  localDatingPage(document.querySelector("#dating-page"));
+});
+document.querySelector("#listing-dialog-close").addEventListener("click", () => document.querySelector("#listing-dialog").close());
+document.querySelector("#listing-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+document.querySelector("#listing-form").addEventListener("change", async (event) => {
+  if (event.target.name !== "photo") return;
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length) return;
+  const room = Math.max(0, 8 - pendingListingImageData.length);
+  if (!room) { showToast("You can add up to 8 photos per listing."); return; }
+  const accepted = files.slice(0, room);
+  if (files.length > room) showToast(`Only the first ${room} photo${room === 1 ? "" : "s"} were added (8 max).`);
+  for (const file of accepted) {
+    try {
+      pendingListingImageData.push(await imageToDataUrl(file));
+    } catch (error) {
+      showToast(error.message || "That photo couldn't be opened.");
+    }
+  }
+  renderLocalListingPhotoPreview();
+});
+document.querySelector("#listing-photo-preview").addEventListener("click", (event) => {
+  const remove = event.target.closest(".remove-listing-photo");
+  if (!remove) return;
+  pendingListingImageData.splice(Number(remove.dataset.index), 1);
+  renderLocalListingPhotoPreview();
+});
+document.querySelector("#listing-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!activeUserId) return;
+  const form = event.target;
+  const title = form.elements.title.value.trim();
+  if (!title) {
+    showToast("Add a title for your listing.");
+    return;
+  }
+  const priceValue = form.elements.price.value.trim();
+  const listing = {
+    id: `listing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    sellerId: currentUser().id,
+    title,
+    description: form.elements.description.value.trim(),
+    price: priceValue === "" ? null : Number(priceValue),
+    currency: form.elements.currency?.value || "USD",
+    category: form.elements.category.value,
+    location: form.elements.location.value.trim(),
+    imageData: [...pendingListingImageData],
+    status: "active",
+    createdAt: new Date().toISOString(),
+  };
+  marketplaceListings.unshift(listing);
+  if (!persistMarketplaceListings()) { marketplaceListings.shift(); return; }
+  form.reset();
+  pendingListingImageData = [];
+  renderLocalListingPhotoPreview();
+  document.querySelector("#listing-dialog").close();
+  localMarketplacePage(document.querySelector("#marketplace-page"));
+  showToast("Your listing is live on Marketplace.");
 });
 document.querySelector(".dialog-close").addEventListener("click", () => document.querySelector("#account-dialog").close());
 document.querySelector("#account-dialog").addEventListener("click", (event) => {
@@ -1973,11 +2930,7 @@ document.querySelector("#profile-form").addEventListener("submit", (event) => {
 });
 document.querySelector("#open-settings-button").addEventListener("click", () => {
   document.querySelector("#account-dialog").close();
-  activeView = "settings";
-  activeFilter = "all";
-  searchTerm = "";
-  document.querySelector("#search-input").value = "";
-  renderFeed();
+  navigateLocalTo("settings");
 });
 document.querySelector("#settings-page").addEventListener("click", (event) => {
   const tab = event.target.closest("[data-settings-tab]");
@@ -2069,19 +3022,16 @@ document.querySelector("#signout-button").addEventListener("click", () => {
   showToast("You've signed out.");
 });
 document.querySelector(".mobile-search").addEventListener("click", () => {
-  const search = document.querySelector("#search-input");
-  search.closest(".search-box").style.display = "flex";
-  search.closest(".search-box").style.position = "absolute";
-  search.closest(".search-box").style.left = "15px";
-  search.closest(".search-box").style.right = "15px";
-  search.closest(".search-box").style.width = "auto";
-  search.focus();
+  navigateLocalTo("search", { search: "" });
+  document.querySelector(".topbar")?.classList.add("search-open");
+  document.querySelector("#search-input").focus();
 });
-document.querySelector("#mobile-create").addEventListener("click", expandComposer);
+document.querySelector("#mobile-create")?.addEventListener("click", expandComposer);
 document.querySelectorAll("[data-toast]").forEach((button) => button.addEventListener("click", () => showToast(button.dataset.toast)));
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
+    navigateLocalTo("search", { search: searchTerm });
     const search = document.querySelector("#search-input");
     search.closest(".search-box").style.display = "flex";
     search.focus();
@@ -2091,6 +3041,7 @@ document.addEventListener("keydown", (event) => {
 
 refreshIdentity();
 showAuthMode("signup");
+window.GatherNews?.subscribe(() => { if (activeView === "search") renderFeed(); });
 renderFeed();
 void hydrateLocalVideos();
 }
