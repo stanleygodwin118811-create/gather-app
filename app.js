@@ -21,7 +21,7 @@ if (hasBackendConfig) {
 const PEOPLE = {};
 const GUEST = {
   id: "alex", name: "Guest", email: "", bio: "", home_location: "",
-  state_location: "", date_of_birth: "", bio_public: true, home_location_public: true,
+  state_location: "", country: "", date_of_birth: "", bio_public: true, home_location_public: true,
   state_location_public: true, birthday_month_day_public: false, birthday_year_public: false,
   profileImage: "", coverImage: "", initials: "G", avatar: "avatar-me",
 };
@@ -43,13 +43,15 @@ const STORY_RETENTION_MS = 24 * 60 * 60 * 1000;
 const accounts = loadAccounts();
 let activeUserId = localStorage.getItem(SESSION_KEY);
 if (!accounts.some((account) => account.id === activeUserId)) activeUserId = null;
+const activeAccount = accounts.find((account) => account.id === activeUserId);
+if (activeAccount) window.GatherNews?.setUserAgeGroup(activeAccount.age_group);
 let identityUserId = activeUserId;
 accounts.forEach((account) => {
   PEOPLE[account.id] = {
     id: account.id, name: account.name, initials: initialsFor(account.name), avatar: "avatar-user",
     imageData: account.profileImage || "", coverImage: account.coverImage || "", createdAt: account.createdAt, bio: account.bio || "",
     home_location: account.home_location || "", state_location: account.state_location || "",
-    date_of_birth: account.date_of_birth || "", bio_public: account.bio_public !== false,
+    country: account.country || "", date_of_birth: account.date_of_birth || "", bio_public: account.bio_public !== false,
     home_location_public: account.home_location_public !== false,
     state_location_public: account.state_location_public !== false,
     birthday_month_day_public: account.birthday_month_day_public === true || account.date_of_birth_public === true,
@@ -145,7 +147,7 @@ function refreshIdentity() {
   PEOPLE[user.id] = {
     id: user.id, name: user.name, initials, avatar: avatarClass, imageData: user.profileImage || "",
     coverImage: user.coverImage || "", createdAt: user.createdAt, bio: user.bio || "", home_location: user.home_location || "",
-    state_location: user.state_location || "", date_of_birth: user.date_of_birth || "",
+    state_location: user.state_location || "", country: user.country || "", date_of_birth: user.date_of_birth || "",
     bio_public: user.bio_public !== false, home_location_public: user.home_location_public !== false,
     state_location_public: user.state_location_public !== false,
     birthday_month_day_public: user.birthday_month_day_public === true || user.date_of_birth_public === true,
@@ -1273,12 +1275,15 @@ function openStoryViewer(userId) {
 
 function renderLocalSearchResults(root) {
   const query = searchTerm.trim();
+  const user = currentUser();
+  const userCountry = user.country || "";
+  const NewsUI = window.GatherNewsUI;
+  const items = window.GatherNews?.getItems() || [];
   if (!query) {
-    const NewsUI = window.GatherNewsUI;
-    const items = window.GatherNews?.getItems() || [];
     const topics = window.GatherNews?.trendingTopics(items) || [];
     const stories = [...items].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 12);
     root.innerHTML = NewsUI ? `
+      ${userCountry ? `<section class="search-section"><h2>Trending from ${escapeHtml(userCountry)}</h2><div class="news-trending-row">${window.GatherNews?.trendingForRegion(userCountry, items).topics.slice(0, 6).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>` : ""}
       <section class="search-section"><h2>Trending topics</h2><div class="news-trending-row">${topics.slice(0, 8).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>
       <section class="search-section"><h2>Latest headlines</h2><div class="search-news-grid">${stories.map((item) => NewsUI.newsCard(item)).join("") || `<p class="search-empty">No headlines right now.</p>`}</div></section>
       <section class="search-section"><h2>Find people</h2><p class="search-empty">Type a name in the search box above to find Gather members and add them as friends.</p></section>
@@ -1311,6 +1316,7 @@ function renderLocalSearchResults(root) {
       ? `<div class="search-posts">${postMatches.map((post) => renderPost(post)).join("")}</div>`
       : `<p class="search-empty">No posts match “${escapeHtml(query)}”.</p>`;
   root.innerHTML = `
+    ${userCountry ? `<section class="search-section"><h2>Trending from ${escapeHtml(userCountry)}</h2><div class="news-trending-row">${window.GatherNews?.trendingForRegion(userCountry, items).topics.slice(0, 6).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>` : ""}
     <div class="search-results-heading">
       <div><h2 class="search-results-title">Results for “${escapeHtml(query)}”</h2></div>
       <button class="secondary-button" type="button" data-action="clear-search">Clear search</button>
@@ -1552,26 +1558,66 @@ function renderMessageRecipientResults() {
 function renderMessagesPage() {
   renderMessageRecipientResults();
   const threadList = document.querySelector("#message-thread-list");
-  const lastMessages = new Map();
-  messages.forEach((message) => {
+  const me = currentUser().id;
+
+  const acceptedMessages = messages.filter((m) => m.status === "accepted");
+  const requestMessages = messages.filter((m) => m.status === "requested" && m.recipient_id === me);
+
+  const acceptedThreads = new Map();
+  acceptedMessages.forEach((message) => {
     const peerId = messagePeerId(message);
-    const previous = lastMessages.get(peerId);
-    if (!previous || new Date(message.created_at) > new Date(previous.created_at)) lastMessages.set(peerId, message);
+    const previous = acceptedThreads.get(peerId);
+    if (!previous || new Date(message.created_at) > new Date(previous.created_at)) acceptedThreads.set(peerId, message);
   });
-  const threads = [...lastMessages.entries()].sort((left, right) =>
+  const acceptedThreadsList = [...acceptedThreads.entries()].sort((left, right) =>
     new Date(right[1].created_at) - new Date(left[1].created_at));
-  threadList.innerHTML = threads.length
-    ? threads.map(([peerId, latest]) => {
-      const person = PEOPLE[peerId] || { name: "Gather member" };
-      const unreadCount = messages.filter((message) =>
-        message.sender_id === peerId && message.recipient_id === currentUser().id && !message.read_at).length;
-      return `<button class="message-contact-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
-        ${avatar(peerId)}
-        <span class="message-contact-copy"><strong>${escapeHtml(person.name)}</strong><small>${escapeHtml(latest.body)}</small></span>
-        ${unreadCount ? `<span class="message-unread-count">${unreadCount > 99 ? "99+" : unreadCount}</span>` : ""}
-      </button>`;
-    }).join("")
-    : `<p class="message-list-empty">No conversations yet. Find someone above to say hello.</p>`;
+
+  const requestThreads = new Map();
+  requestMessages.forEach((message) => {
+    const peerId = message.sender_id;
+    const previous = requestThreads.get(peerId);
+    if (!previous || new Date(message.created_at) > new Date(previous.created_at)) requestThreads.set(peerId, message);
+  });
+  const requestThreadsList = [...requestThreads.entries()].sort((left, right) =>
+    new Date(right[1].created_at) - new Date(left[1].created_at));
+
+  let requestHtml = "";
+  if (requestThreadsList.length) {
+    requestHtml = `
+      <h3 class="message-requests-title">Message Requests</h3>
+      <div class="message-requests-list">
+        ${requestThreadsList.map(([peerId, latest]) => {
+          const person = PEOPLE[peerId] || { name: "Gather member" };
+          return `<button class="message-contact-row message-request-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
+            ${avatar(peerId)}
+            <span class="message-contact-copy"><strong>${escapeHtml(person.name)}</strong><small>${escapeHtml(latest.body)}</small></span>
+            <div class="message-request-actions">
+              <button type="button" class="message-request-accept" data-action="accept-message-request" data-user-id="${escapeHtml(peerId)}">Accept</button>
+              <button type="button" class="message-request-reject" data-action="reject-message-request" data-user-id="${escapeHtml(peerId)}">Reject</button>
+            </div>
+          </button>`;
+        }).join("")}
+      </div>`;
+  }
+
+  threadList.innerHTML = `
+    ${requestHtml}
+    ${acceptedThreadsList.length ? `
+      <h3 class="message-conversations-title">Conversations</h3>
+      <div class="message-threads-list">
+        ${acceptedThreadsList.map(([peerId, latest]) => {
+          const person = PEOPLE[peerId] || { name: "Gather member" };
+          const unreadCount = acceptedMessages.filter((message) =>
+            message.sender_id === peerId && message.recipient_id === me && !message.read_at).length;
+          return `<button class="message-contact-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
+            ${avatar(peerId)}
+            <span class="message-contact-copy"><strong>${escapeHtml(person.name)}</strong><small>${escapeHtml(latest.body)}</small></span>
+            ${unreadCount ? `<span class="message-unread-count">${unreadCount > 99 ? "99+" : unreadCount}</span>` : ""}
+          </button>`;
+        }).join("")}
+      </div>
+    ` : `<p class="message-list-empty">No conversations yet. Find someone above to say hello.</p>`}
+  `;
 
   const conversation = document.querySelector("#message-conversation");
   const person = activeMessageUserId ? PEOPLE[activeMessageUserId] : null;
@@ -1579,14 +1625,31 @@ function renderMessagesPage() {
     conversation.innerHTML = `<div class="message-conversation-empty"><div><strong>Your conversations</strong>Choose a conversation or start a new one with someone in Gather.</div></div>`;
     return;
   }
+  const isRequest = requestThreads.has(activeMessageUserId);
   const thread = messages.filter((message) =>
-    (message.sender_id === currentUser().id && message.recipient_id === activeMessageUserId) ||
-    (message.sender_id === activeMessageUserId && message.recipient_id === currentUser().id))
+    (message.sender_id === me && message.recipient_id === activeMessageUserId) ||
+    (message.sender_id === activeMessageUserId && message.recipient_id === me))
     .sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+
+  if (isRequest) {
+    conversation.innerHTML = `
+      <header class="message-conversation-header">${avatar(activeMessageUserId)}<div><strong>${escapeHtml(person.name)}</strong><span class="message-request-badge">Message Request</span></div></header>
+      <div class="message-list">${thread.length ? thread.map((message) => `
+        <div class="message-bubble ${message.sender_id === me ? "own" : ""}">
+          ${escapeHtml(message.body)}<time class="message-time">${escapeHtml(messageTime(message.created_at))}</time>
+        </div>`).join("") : `<div class="message-conversation-empty"><div><strong>Message Request</strong>${escapeHtml(person.name)} has sent you a message. Accept to start a conversation.</div></div>`}
+      </div>
+      <div class="message-request-actions-bar">
+        <button type="button" class="primary-button" data-action="accept-message-request" data-user-id="${escapeHtml(activeMessageUserId)}">Accept Request</button>
+        <button type="button" class="secondary-button" data-action="reject-message-request" data-user-id="${escapeHtml(activeMessageUserId)}">Reject</button>
+      </div>`;
+    return;
+  }
+
   conversation.innerHTML = `
     <header class="message-conversation-header">${avatar(activeMessageUserId)}<div><strong>${escapeHtml(person.name)}</strong><small>Private conversation</small></div></header>
     <div class="message-list">${thread.length ? thread.map((message) => `
-      <div class="message-bubble ${message.sender_id === currentUser().id ? "own" : ""}">
+      <div class="message-bubble ${message.sender_id === me ? "own" : ""}">
         ${escapeHtml(message.body)}<time class="message-time">${escapeHtml(messageTime(message.created_at))}</time>
       </div>`).join("") : `<div class="message-conversation-empty"><div><strong>Say hello to ${escapeHtml(person.name)}</strong>Your messages are private between the two of you.</div></div>`}
     </div>
@@ -1596,6 +1659,32 @@ function renderMessagesPage() {
     </form>`;
   const messageList = conversation.querySelector(".message-list");
   messageList.scrollTop = messageList.scrollHeight;
+}
+
+function acceptLocalMessageRequest(userId) {
+  if (!userId) return;
+  messages.forEach((message) => {
+    if (message.status === "requested" && message.recipient_id === currentUser().id && message.sender_id === userId) {
+      message.status = "accepted";
+    }
+  });
+  if (persistMessages()) {
+    renderMessagesPage();
+    showToast("Message request accepted.");
+  }
+}
+
+function rejectLocalMessageRequest(userId) {
+  if (!userId) return;
+  messages.forEach((message) => {
+    if (message.status === "requested" && message.recipient_id === currentUser().id && message.sender_id === userId) {
+      message.status = "rejected";
+    }
+  });
+  if (persistMessages()) {
+    renderMessagesPage();
+    showToast("Message request rejected.");
+  }
 }
 
 function openMessageConversation(userId) {
@@ -1621,11 +1710,16 @@ function sendLocalMessage(event) {
   event.preventDefault();
   const body = event.target.elements.body.value.trim();
   if (!activeMessageUserId || !body || body.length > 2000) return;
+  const me = currentUser().id;
+  const isFriend = friendRequests.some((item) =>
+    ((item.requesterId === me && item.addresseeId === activeMessageUserId) ||
+     (item.requesterId === activeMessageUserId && item.addresseeId === me)) && item.status === "accepted");
   const message = {
     id: `message-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    sender_id: currentUser().id,
+    sender_id: me,
     recipient_id: activeMessageUserId,
     body,
+    status: isFriend ? "accepted" : "requested",
     created_at: new Date().toISOString(),
     read_at: null,
   };
@@ -1678,6 +1772,7 @@ function openAccountDialog() {
     form.elements.bio.value = user.bio || "";
     form.elements.home_location.value = user.home_location || "";
     form.elements.state_location.value = user.state_location || "";
+    form.elements.country.value = user.country || "";
     form.elements.date_of_birth.value = user.date_of_birth || "";
     form.elements.bio_public.checked = user.bio_public !== false;
     form.elements.home_location_public.checked = user.home_location_public !== false;
@@ -2326,6 +2421,16 @@ document.querySelector("#message-recipient-search").addEventListener("input", ()
   renderMessageRecipientResults();
 });
 document.querySelector("#messages-page").addEventListener("click", (event) => {
+  const acceptButton = event.target.closest("[data-action='accept-message-request']");
+  if (acceptButton) {
+    acceptLocalMessageRequest(acceptButton.dataset.userId);
+    return;
+  }
+  const rejectButton = event.target.closest("[data-action='reject-message-request']");
+  if (rejectButton) {
+    rejectLocalMessageRequest(rejectButton.dataset.userId);
+    return;
+  }
   const memberButton = event.target.closest("[data-message-user-id]");
   if (memberButton) {
     openMessageConversation(memberButton.dataset.messageUserId);
@@ -2779,8 +2884,20 @@ document.querySelector("#signup-form").addEventListener("submit", async (event) 
   const name = form.elements.name.value.trim();
   const email = form.elements.email.value.trim().toLowerCase();
   const password = form.elements.password.value;
+  const dateOfBirth = form.elements.date_of_birth.value;
+  const country = form.elements.country.value.trim();
   if (accounts.some((account) => account.email.toLowerCase() === email)) {
     showToast("An account with that email already exists on this device.");
+    return;
+  }
+  if (dateOfBirth && dateOfBirth > new Date().toISOString().slice(0, 10)) {
+    showToast("Date of birth can't be in the future.");
+    return;
+  }
+  const birthDate = dateOfBirth ? new Date(dateOfBirth) : null;
+  const age = birthDate ? Math.floor((Date.now() - birthDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000)) : 0;
+  if (age < 13) {
+    showToast("You must be at least 13 years old to create a Gather account.");
     return;
   }
   try {
@@ -2789,6 +2906,7 @@ document.querySelector("#signup-form").addEventListener("submit", async (event) 
     const account = {
       id: `user-${Date.now()}-${salt.slice(0, 8)}`, name, email, bio: "", salt, passwordHash,
       createdAt: new Date().toISOString(),
+      date_of_birth: dateOfBirth || "", country: country || "", age_group: age >= 18 ? "adult" : "minor",
     };
     accounts.push(account);
     if (!persistAccounts()) {
@@ -2798,6 +2916,7 @@ document.querySelector("#signup-form").addEventListener("submit", async (event) 
     activeUserId = account.id;
     localStorage.setItem(SESSION_KEY, activeUserId);
     refreshIdentity();
+    window.GatherNews?.setUserAgeGroup(account.age_group);
     renderFeed();
     form.reset();
     document.querySelector("#account-dialog").close();
@@ -2825,6 +2944,7 @@ document.querySelector("#signin-form").addEventListener("submit", async (event) 
     activeUserId = account.id;
     localStorage.setItem(SESSION_KEY, activeUserId);
     refreshIdentity();
+    window.GatherNews?.setUserAgeGroup(account.age_group);
     renderFeed();
     form.reset();
     document.querySelector("#account-dialog").close();
@@ -2883,6 +3003,7 @@ document.querySelector("#profile-form").addEventListener("submit", (event) => {
   const bio = form.elements.bio.value.trim();
   const home_location = form.elements.home_location.value.trim();
   const state_location = form.elements.state_location.value.trim();
+  const country = form.elements.country.value.trim();
   const date_of_birth = form.elements.date_of_birth.value;
   const bio_public = form.elements.bio_public.checked;
   const home_location_public = form.elements.home_location_public.checked;
@@ -2910,7 +3031,7 @@ document.querySelector("#profile-form").addEventListener("submit", (event) => {
   const profileImage = removeProfileImage ? "" : pendingProfileImageData || user.profileImage || "";
   const coverImage = removeCoverPhoto ? "" : pendingCoverImageData || user.coverImage || "";
   Object.assign(user, {
-    name, email, bio, home_location, state_location, date_of_birth, bio_public,
+    name, email, bio, home_location, state_location, country, date_of_birth, bio_public,
     home_location_public, state_location_public, birthday_month_day_public,
     birthday_year_public, profileImage, coverImage,
   });

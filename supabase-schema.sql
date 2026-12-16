@@ -3,10 +3,13 @@ create table if not exists public.profiles (
   display_name text not null check (char_length(display_name) between 1 and 60),
   avatar_url text,
   cover_url text,
+  country text not null default '',
   created_at timestamptz not null default now()
 );
 alter table public.profiles
   add column if not exists cover_url text;
+alter table public.profiles
+  add column if not exists country text not null default '';
 
 create table if not exists public.private_profiles (
   user_id uuid primary key references public.profiles (id) on delete cascade,
@@ -36,10 +39,12 @@ create table if not exists public.messages (
   sender_id uuid not null references public.profiles (id) on delete cascade,
   recipient_id uuid not null references public.profiles (id) on delete cascade,
   body text not null check (char_length(trim(body)) between 1 and 2000),
+  status text not null default 'accepted' check (status in ('requested', 'accepted', 'rejected')),
   created_at timestamptz not null default now(),
   read_at timestamptz,
   check (sender_id <> recipient_id)
 );
+alter table public.messages add column if not exists status text not null default 'accepted' check (status in ('requested', 'accepted', 'rejected'));
 
 create table if not exists public.communities (
   id uuid primary key default gen_random_uuid(),
@@ -362,6 +367,7 @@ create or replace function public.update_gather_profile(
   p_state_location text,
   p_avatar_url text,
   p_cover_url text,
+  p_country text,
   p_date_of_birth date,
   p_bio_public boolean,
   p_home_location_public boolean,
@@ -396,7 +402,8 @@ begin
   update public.profiles
   set display_name = trim(p_display_name),
       avatar_url = p_avatar_url,
-      cover_url = p_cover_url
+      cover_url = p_cover_url,
+      country = coalesce(p_country, '')
   where id = current_user_id;
 
   if not found then
@@ -429,8 +436,8 @@ begin
 end;
 $$;
 
-revoke all on function public.update_gather_profile(text, text, text, text, text, text, date, boolean, boolean, boolean, boolean, boolean) from public;
-grant execute on function public.update_gather_profile(text, text, text, text, text, text, date, boolean, boolean, boolean, boolean, boolean) to authenticated;
+revoke all on function public.update_gather_profile(text, text, text, text, text, text, text, date, boolean, boolean, boolean, boolean, boolean) from public;
+grant execute on function public.update_gather_profile(text, text, text, text, text, text, text, date, boolean, boolean, boolean, boolean, boolean) to authenticated;
 
 drop function if exists public.get_gather_profile(uuid);
 create or replace function public.get_gather_profile(p_user_id uuid)
@@ -445,6 +452,7 @@ returns table (
   state_location_public boolean,
   avatar_url text,
   cover_url text,
+  country text,
   birth_month integer,
   birth_day integer,
   birth_year integer,
@@ -467,6 +475,7 @@ as $$
     coalesce(pp.state_location_public, true),
     p.avatar_url,
     p.cover_url,
+    p.country,
     case when coalesce(pp.birthday_month_day_public, false) or p.id = auth.uid()
       then extract(month from pp.date_of_birth)::integer else null end,
     case when coalesce(pp.birthday_month_day_public, false) or p.id = auth.uid()
@@ -648,11 +657,14 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  me uuid := auth.uid();
+  is_friend boolean := false;
 begin
-  if auth.uid() is null then
+  if me is null then
     raise exception 'Sign in is required to send a message.';
   end if;
-  if p_recipient_id is null or p_recipient_id = auth.uid() then
+  if p_recipient_id is null or p_recipient_id = me then
     raise exception 'Choose another Gather member to message.';
   end if;
   if char_length(trim(coalesce(p_body, ''))) not between 1 and 2000 then
@@ -664,13 +676,72 @@ begin
     raise exception 'That Gather member could not be found.';
   end if;
 
-  insert into public.messages (sender_id, recipient_id, body)
-  values (auth.uid(), p_recipient_id, trim(p_body));
+  select exists (
+    select 1 from public.friendships f
+    where ((f.requester_id = me and f.addressee_id = p_recipient_id)
+       or (f.requester_id = p_recipient_id and f.addressee_id = me))
+      and f.status = 'accepted'
+  ) into is_friend;
+
+  insert into public.messages (sender_id, recipient_id, body, status)
+  values (me, p_recipient_id, trim(p_body), case when is_friend then 'accepted' else 'requested' end);
 end;
 $$;
 
 revoke all on function public.send_gather_message(uuid, text) from public;
 grant execute on function public.send_gather_message(uuid, text) to authenticated;
+
+create or replace function public.accept_message_request(p_message_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Sign in is required.';
+  end if;
+  update public.messages
+    set status = 'accepted'
+  where id = p_message_id
+    and recipient_id = me
+    and status = 'requested';
+  if not found then
+    raise exception 'No pending message request found.';
+  end if;
+end;
+$$;
+
+revoke all on function public.accept_message_request(uuid) from public;
+grant execute on function public.accept_message_request(uuid) to authenticated;
+
+create or replace function public.reject_message_request(p_message_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Sign in is required.';
+  end if;
+  update public.messages
+    set status = 'rejected'
+  where id = p_message_id
+    and recipient_id = me
+    and status = 'requested';
+  if not found then
+    raise exception 'No pending message request found.';
+  end if;
+end;
+$$;
+
+revoke all on function public.reject_message_request(uuid) from public;
+grant execute on function public.reject_message_request(uuid) to authenticated;
 
 create or replace function public.search_gather_members(p_query text)
 returns table (id uuid, display_name text, avatar_url text)

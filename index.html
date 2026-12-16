@@ -322,6 +322,8 @@
         <form id="signup-form" class="account-form">
           <label>Your name<input name="name" autocomplete="name" maxlength="60" required></label>
           <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label>Date of birth<input name="date_of_birth" type="date" required></label>
+          <label>Country<input name="country" maxlength="100" placeholder="Your country" required></label>
           <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required><small>At least 8 characters</small></label>
           <button class="primary-button account-submit" type="submit">Create my account <span>↗</span></button>
         </form>
@@ -360,6 +362,7 @@
           <label class="privacy-field-toggle"><input type="checkbox" name="home_location_public" checked> Show home location on my profile</label>
           <label>State / region<input name="state_location" maxlength="100" autocomplete="address-level1" placeholder="State, province, or region"></label>
           <label class="privacy-field-toggle"><input type="checkbox" name="state_location_public" checked> Show state / region on my profile</label>
+          <label>Country<input name="country" maxlength="100" autocomplete="country" placeholder="Your country"></label>
           <label>Date of birth<input name="date_of_birth" type="date" autocomplete="bday"></label>
           <label class="privacy-field-toggle"><input type="checkbox" name="birthday_month_day_public"> Show birth month and day on my profile</label>
           <label class="privacy-field-toggle"><input type="checkbox" name="birthday_year_public"> Show birth year on my profile</label>

@@ -71,6 +71,20 @@
     `;
   }
 
+  function renderTrendingByRegion(country, items) {
+    const root = document.querySelector("#trending-by-region");
+    if (!root) return;
+    const { country: region, topics } = News.trendingForRegion(country, items);
+    const topStories = [...items].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 4);
+    root.innerHTML = `
+      <div class="trending-region-heading">
+        <h2>Trending from ${escapeHtml(region)}</h2>
+      </div>
+      <div class="trending-topics">${topics.slice(0, 6).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}"><span>#${escapeHtml(entry.label)}</span><small>${entry.count} ${entry.count === 1 ? "story" : "stories"}</small></button>`).join("")}</div>
+      <div class="trending-stories">${topStories.map((item) => newsCard(item, "news-card-trending")).join("")}</div>
+    `;
+  }
+
   function renderAll(items) {
     renderHighlight(items);
     renderTrending(items);
@@ -142,5 +156,5 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
   else mount();
 
-  window.GatherNewsUI = { escapeHtml, safeUrl, newsCard, renderHighlight, renderTrending, renderAll, newsSearchHtml, refreshTrending };
+  window.GatherNewsUI = { escapeHtml, safeUrl, newsCard, renderHighlight, renderTrending, renderTrendingByRegion, renderAll, newsSearchHtml, refreshTrending };
 })();

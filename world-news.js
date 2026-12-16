@@ -39,12 +39,30 @@
     { title: "Space agency releases first images from a newly launched telescope", source: "BBC News", topic: "Science", link: "https://www.bbc.com/news/science_and_environment", author: "Science Desk" },
   ].map((item, index) => ({ ...item, id: `fallback-${index}`, publishedAt: new Date(Date.now() - index * 36e5).toISOString(), imageUrl: "" }));
 
-  const TRENDING_TOPICS = ["World", "Technology", "Business", "Sports", "Science", "Entertainment", "Health", "Politics"];
+const TRENDING_TOPICS = ["World", "Technology", "Business", "Sports", "Science", "Entertainment", "Health", "Politics"];
 
-  let cache = { fetchedAt: 0, items: [] };
-  let loadingPromise = null;
-  let proxyIndex = 0;
-  const listeners = new Set();
+// Topics that are restricted for users under 18.
+const RESTRICTED_TOPICS_FOR_MINORS = new Set(["Politics"]);
+
+let cache = { fetchedAt: 0, items: [] };
+let loadingPromise = null;
+let proxyIndex = 0;
+let userAgeGroup = "adult";
+const listeners = new Set();
+
+function setUserAgeGroup(ageGroup) {
+  userAgeGroup = ageGroup;
+}
+
+function isTopicAllowed(topic) {
+  if (userAgeGroup === "adult") return true;
+  return !RESTRICTED_TOPICS_FOR_MINORS.has(topic);
+}
+
+function filterByAge(items) {
+  if (userAgeGroup === "adult") return items;
+  return items.filter((item) => isTopicAllowed(item.topic));
+}
 
   function stripHtml(value) {
     return String(value ?? "").replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
@@ -168,7 +186,7 @@
       cache = { fetchedAt: Date.now(), items };
       writeCache();
       listeners.forEach((listener) => {
-        try { listener(cache.items); } catch (error) { console.error(error); }
+        try { listener(filterByAge(cache.items)); } catch (error) { console.error(error); }
       });
       return cache.items;
     })();
@@ -182,15 +200,16 @@
   async function load() {
     if (!cache.items.length) cache = readCache();
     const fresh = cache.items.length && Date.now() - cache.fetchedAt < CACHE_TTL_MS;
-    if (fresh) return cache.items;
+    if (fresh) return filterByAge(cache.items);
     // Show cached/fallback immediately, refresh in the background when possible.
     void refresh();
-    return cache.items.length ? cache.items : FALLBACK_NEWS;
+    return cache.items.length ? filterByAge(cache.items) : filterByAge(FALLBACK_NEWS);
   }
 
   function trendingTopics(items) {
+    const allowed = filterByAge(items);
     const counts = new Map();
-    items.forEach((item) => {
+    allowed.forEach((item) => {
       if (!item.topic) return;
       const entry = counts.get(item.topic) || { topic: item.topic, label: item.topicLabel || item.topic, count: 0 };
       entry.count += 1;
@@ -200,11 +219,17 @@
     return topics.length ? topics : TRENDING_TOPICS.map((topic) => ({ topic, label: topic, count: 1 }));
   }
 
+  function trendingForRegion(country, items) {
+    const topics = trendingTopics(items);
+    return { country: country || "Global", topics };
+  }
+
   function search(query, items = cache.items.length ? cache.items : FALLBACK_NEWS) {
     const q = String(query || "").trim().toLowerCase();
     if (!q) return [];
+    const allowed = filterByAge(items);
     const words = q.split(/\s+/).filter((word) => word.length > 1);
-    return items.map((item) => {
+    return allowed.map((item) => {
       const haystack = `${item.title} ${item.source} ${item.topicLabel} ${item.author}`.toLowerCase();
       let score = 0;
       if (item.title.toLowerCase().includes(q)) score += 5;
@@ -231,5 +256,5 @@
     return () => listeners.delete(listener);
   }
 
-  window.GatherNews = { load, refresh, search, trendingTopics, relativeTime, subscribe, getItems: () => (cache.items.length ? cache.items : FALLBACK_NEWS), fallback: FALLBACK_NEWS, topics: TRENDING_TOPICS };
+  window.GatherNews = { load, refresh, search, trendingTopics, trendingForRegion, relativeTime, subscribe, setUserAgeGroup, getItems: () => filterByAge(cache.items.length ? cache.items : FALLBACK_NEWS), fallback: FALLBACK_NEWS, topics: TRENDING_TOPICS };
 })();

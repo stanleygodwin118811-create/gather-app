@@ -421,7 +421,9 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     if (!NewsUI) return "";
     const topics = window.GatherNews?.trendingTopics(items) || [];
     const stories = [...items].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 12);
+    const userCountry = profile?.country || "";
     return `
+      ${userCountry ? `<section class="search-section"><h2>Trending from ${escapeHtml(userCountry)}</h2><div class="news-trending-row">${window.GatherNews?.trendingForRegion(userCountry, items).topics.slice(0, 6).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>` : ""}
       <section class="search-section">
         <h2>Trending topics</h2>
         <div class="news-trending-row">${topics.slice(0, 8).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div>
@@ -444,7 +446,10 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       return;
     }
     const newsHtml = window.GatherNewsUI?.newsSearchHtml ? window.GatherNewsUI.newsSearchHtml(query) : "";
+    const userCountry = profile?.country || "";
+    const items = window.GatherNews?.getItems() || [];
     root.innerHTML = `
+      ${userCountry ? `<section class="search-section"><h2>Trending from ${escapeHtml(userCountry)}</h2><div class="news-trending-row">${window.GatherNews?.trendingForRegion(userCountry, items).topics.slice(0, 6).map((entry) => `<button type="button" class="news-trend-chip" data-news-topic="${escapeHtml(entry.label)}">#${escapeHtml(entry.label)}</button>`).join("")}</div></section>` : ""}
       <div class="search-results-heading">
         <div><h2 class="search-results-title">Results for “${escapeHtml(query)}”</h2></div>
         <button class="secondary-button" type="button" data-action="clear-search">Clear search</button>
@@ -736,26 +741,65 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     newMessageButton.disabled = !authUser;
     renderMessageRecipientResults();
     const threadList = document.querySelector("#message-thread-list");
-    const lastMessages = new Map();
-    messages.forEach((message) => {
+
+    const acceptedMessages = messages.filter((m) => m.status === "accepted");
+    const requestMessages = messages.filter((m) => m.status === "requested" && m.recipient_id === authUser?.id);
+
+    const acceptedThreads = new Map();
+    acceptedMessages.forEach((message) => {
       const peerId = messagePeerId(message);
-      const previous = lastMessages.get(peerId);
-      if (!previous || new Date(message.created_at) > new Date(previous.created_at)) lastMessages.set(peerId, message);
+      const previous = acceptedThreads.get(peerId);
+      if (!previous || new Date(message.created_at) > new Date(previous.created_at)) acceptedThreads.set(peerId, message);
     });
-    const threads = [...lastMessages.entries()].sort((left, right) =>
+    const acceptedThreadsList = [...acceptedThreads.entries()].sort((left, right) =>
       new Date(right[1].created_at) - new Date(left[1].created_at));
-    threadList.innerHTML = threads.length
-      ? threads.map(([peerId, latest]) => {
-        const person = messageContacts.get(peerId) || { display_name: "Gather member", avatar_url: "" };
-        const unreadCount = messages.filter((message) =>
-          message.sender_id === peerId && message.recipient_id === authUser?.id && !message.read_at).length;
-        return `<button class="message-contact-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
-          ${avatar(person.display_name, peerId, person.avatar_url)}
-          <span class="message-contact-copy"><strong>${escapeHtml(person.display_name)}</strong><small>${escapeHtml(latest.body)}</small></span>
-          ${unreadCount ? `<span class="message-unread-count">${unreadCount > 99 ? "99+" : unreadCount}</span>` : ""}
-        </button>`;
-      }).join("")
-      : `<p class="message-list-empty">${authUser ? "No conversations yet. Find a member above to say hello." : "Sign in to start messaging other members."}</p>`;
+
+    const requestThreads = new Map();
+    requestMessages.forEach((message) => {
+      const peerId = message.sender_id;
+      const previous = requestThreads.get(peerId);
+      if (!previous || new Date(message.created_at) > new Date(previous.created_at)) requestThreads.set(peerId, message);
+    });
+    const requestThreadsList = [...requestThreads.entries()].sort((left, right) =>
+      new Date(right[1].created_at) - new Date(left[1].created_at));
+
+    let requestHtml = "";
+    if (requestThreadsList.length) {
+      requestHtml = `
+        <h3 class="message-requests-title">Message Requests</h3>
+        <div class="message-requests-list">
+          ${requestThreadsList.map(([peerId, latest]) => {
+            const person = messageContacts.get(peerId) || { display_name: "Gather member", avatar_url: "" };
+            return `<button class="message-contact-row message-request-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
+              ${avatar(person.display_name, peerId, person.avatar_url)}
+              <span class="message-contact-copy"><strong>${escapeHtml(person.display_name)}</strong><small>${escapeHtml(latest.body)}</small></span>
+              <div class="message-request-actions">
+                <button type="button" class="message-request-accept" data-action="accept-message-request" data-user-id="${escapeHtml(peerId)}">Accept</button>
+                <button type="button" class="message-request-reject" data-action="reject-message-request" data-user-id="${escapeHtml(peerId)}">Reject</button>
+              </div>
+            </button>`;
+          }).join("")}
+        </div>`;
+    }
+
+    threadList.innerHTML = `
+      ${requestHtml}
+      ${acceptedThreadsList.length ? `
+        <h3 class="message-conversations-title">Conversations</h3>
+        <div class="message-threads-list">
+          ${acceptedThreadsList.map(([peerId, latest]) => {
+            const person = messageContacts.get(peerId) || { display_name: "Gather member", avatar_url: "" };
+            const unreadCount = acceptedMessages.filter((message) =>
+              message.sender_id === peerId && message.recipient_id === authUser?.id && !message.read_at).length;
+            return `<button class="message-contact-row ${activeMessageUserId === peerId ? "selected" : ""}" type="button" data-message-user-id="${escapeHtml(peerId)}">
+              ${avatar(person.display_name, peerId, person.avatar_url)}
+              <span class="message-contact-copy"><strong>${escapeHtml(person.display_name)}</strong><small>${escapeHtml(latest.body)}</small></span>
+              ${unreadCount ? `<span class="message-unread-count">${unreadCount > 99 ? "99+" : unreadCount}</span>` : ""}
+            </button>`;
+          }).join("")}
+        </div>
+      ` : `<p class="message-list-empty">${authUser ? "No conversations yet. Find a member above to say hello." : "Sign in to start messaging other members."}</p>`}
+    `;
 
     const conversation = document.querySelector("#message-conversation");
     if (!authUser) {
@@ -769,10 +813,27 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       conversation.innerHTML = `<div class="message-conversation-empty"><div><strong>Your conversations</strong>Choose a conversation or find a member to send a private message.</div></div>`;
       return;
     }
+    const isRequest = requestThreads.has(activeMessageUserId);
     const thread = messages.filter((message) =>
       (message.sender_id === authUser.id && message.recipient_id === activeMessageUserId) ||
       (message.sender_id === activeMessageUserId && message.recipient_id === authUser.id))
       .sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
+
+    if (isRequest) {
+      conversation.innerHTML = `
+        <header class="message-conversation-header">${avatar(person.display_name, activeMessageUserId, person.avatar_url)}<div><strong>${escapeHtml(person.display_name)}</strong><span class="message-request-badge">Message Request</span></div></header>
+        <div class="message-list">${thread.length ? thread.map((message) => `
+          <div class="message-bubble ${message.sender_id === authUser.id ? "own" : ""}">
+            ${escapeHtml(message.body)}<time class="message-time">${escapeHtml(messageTime(message.created_at))}</time>
+          </div>`).join("") : `<div class="message-conversation-empty"><div><strong>Message Request</strong>${person.display_name} has sent you a message. Accept to start a conversation.</div></div>`}
+        </div>
+        <div class="message-request-actions-bar">
+          <button type="button" class="primary-button" data-action="accept-message-request" data-user-id="${escapeHtml(activeMessageUserId)}">Accept Request</button>
+          <button type="button" class="secondary-button" data-action="reject-message-request" data-user-id="${escapeHtml(activeMessageUserId)}">Reject</button>
+        </div>`;
+      return;
+    }
+
     conversation.innerHTML = `
       <header class="message-conversation-header">${avatar(person.display_name, activeMessageUserId, person.avatar_url)}<div><strong>${escapeHtml(person.display_name)}</strong><small>Private conversation</small></div></header>
       <div class="message-list">${thread.length ? thread.map((message) => `
@@ -796,7 +857,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       return;
     }
     const { data, error } = await client.from("messages")
-      .select("id, sender_id, recipient_id, body, created_at, read_at")
+      .select("id, sender_id, recipient_id, body, status, created_at, read_at")
       .or(`sender_id.eq.${authUser.id},recipient_id.eq.${authUser.id}`)
       .order("created_at", { ascending: false });
     if (error) {
@@ -897,6 +958,34 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     form.reset();
     await loadMessages();
     document.querySelector("#message-compose-form")?.elements.body.focus();
+  }
+
+  async function acceptMessageRequest(userId) {
+    if (!authUser || !userId) return;
+    const requestMessages = messages.filter((m) => m.status === "requested" && m.recipient_id === authUser.id && m.sender_id === userId);
+    if (!requestMessages.length) return;
+    const { error } = await client.rpc("accept_message_request", { p_message_id: requestMessages[0].id });
+    if (error) {
+      showError("Couldn't accept message request.", error);
+      return;
+    }
+    await loadMessages();
+    renderMessagesPage();
+    showToast("Message request accepted.");
+  }
+
+  async function rejectMessageRequest(userId) {
+    if (!authUser || !userId) return;
+    const requestMessages = messages.filter((m) => m.status === "requested" && m.recipient_id === authUser.id && m.sender_id === userId);
+    if (!requestMessages.length) return;
+    const { error } = await client.rpc("reject_message_request", { p_message_id: requestMessages[0].id });
+    if (error) {
+      showError("Couldn't reject message request.", error);
+      return;
+    }
+    await loadMessages();
+    renderMessagesPage();
+    showToast("Message request rejected.");
   }
 
   function focusSharedPost() {
@@ -2029,6 +2118,13 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         } else {
           privateProfile = privateResult.data;
         }
+        if (privateProfile?.date_of_birth) {
+          const birthDate = new Date(privateProfile.date_of_birth);
+          const age = Math.floor((Date.now() - birthDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+          window.GatherNews?.setUserAgeGroup(age >= 18 ? "adult" : "minor");
+        } else {
+          window.GatherNews?.setUserAgeGroup("adult");
+        }
       } catch (error) {
         showError("Couldn't load your profile.", error);
       }
@@ -2230,6 +2326,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
       form.elements.bio.value = profile?.bio || "";
       form.elements.home_location.value = profile?.home_location || "";
       form.elements.state_location.value = profile?.state_location || "";
+      form.elements.country.value = profile?.country || "";
       form.elements.date_of_birth.value = privateProfile?.date_of_birth || "";
       form.elements.bio_public.checked = profile?.bio_public !== false;
       form.elements.home_location_public.checked = profile?.home_location_public !== false;
@@ -2768,21 +2865,59 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
   document.querySelector("#signup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    const name = form.elements.name.value.trim();
+    const email = form.elements.email.value.trim();
+    const password = form.elements.password.value;
+    const dateOfBirth = form.elements.date_of_birth.value || null;
+    const country = form.elements.country.value.trim();
+    if (dateOfBirth && dateOfBirth > new Date().toISOString().slice(0, 10)) {
+      showToast("Date of birth can't be in the future.");
+      return;
+    }
+    const birthDate = dateOfBirth ? new Date(dateOfBirth) : null;
+    const age = birthDate ? Math.floor((Date.now() - birthDate.getTime()) / (365.25 * 24 * 60 * 60 * 1000)) : 0;
+    if (age < 13) {
+      showToast("You must be at least 13 years old to create a Gather account.");
+      return;
+    }
     try {
       const { data, error } = await client.auth.signUp({
-        email: form.elements.email.value.trim(),
-        password: form.elements.password.value,
-        options: { data: { display_name: form.elements.name.value.trim() } },
+        email,
+        password,
+        options: { data: { display_name: name } },
       });
       if (error) {
         showError("Couldn't create your account.", error);
         return;
       }
+      if (data.user) {
+        const { error: profileError } = await client.rpc("update_gather_profile", {
+          p_display_name: name,
+          p_bio: "",
+          p_home_location: "",
+          p_state_location: "",
+          p_avatar_url: null,
+          p_cover_url: null,
+          p_country: country || "",
+          p_date_of_birth: dateOfBirth,
+          p_bio_public: true,
+          p_home_location_public: true,
+          p_state_location_public: true,
+          p_birthday_month_day_public: false,
+          p_birthday_year_public: false,
+        });
+        if (profileError) {
+          showError("Couldn't save your profile details.", profileError);
+          return;
+        }
+      }
       form.reset();
       if (data.session) {
         await syncSession(data.session);
+        const ageGroup = age >= 18 ? "adult" : "minor";
+        window.GatherNews?.setUserAgeGroup(ageGroup);
         document.querySelector("#account-dialog").close();
-        showToast(`Welcome to Gather, ${displayName().split(/\s+/)[0]}!`);
+        showToast(`Welcome to Gather, ${name.split(/\s+/)[0]}!`);
       } else {
         showToast("Check your email to confirm your new account, then sign in.");
         showAuthMode("signin");
@@ -2860,6 +2995,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     const bio = form.elements.bio.value.trim();
     const home_location = form.elements.home_location.value.trim();
     const state_location = form.elements.state_location.value.trim();
+    const country = form.elements.country?.value.trim() || "";
     const date_of_birth = form.elements.date_of_birth.value || null;
     const bio_public = form.elements.bio_public.checked;
     const home_location_public = form.elements.home_location_public.checked;
@@ -2885,6 +3021,7 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
         p_state_location: state_location,
         p_avatar_url: avatar_url,
         p_cover_url: cover_url,
+        p_country: country,
         p_date_of_birth: date_of_birth,
         p_bio_public: bio_public,
         p_home_location_public: home_location_public,
@@ -3449,6 +3586,16 @@ window.startGatherSupabaseApp = function startGatherSupabaseApp(config) {
     void searchMessageMembers(event.target.value);
   });
   document.querySelector("#messages-page").addEventListener("click", (event) => {
+    const acceptButton = event.target.closest("[data-action='accept-message-request']");
+    if (acceptButton) {
+      void acceptMessageRequest(acceptButton.dataset.userId);
+      return;
+    }
+    const rejectButton = event.target.closest("[data-action='reject-message-request']");
+    if (rejectButton) {
+      void rejectMessageRequest(rejectButton.dataset.userId);
+      return;
+    }
     const memberButton = event.target.closest("[data-message-user-id]");
     if (memberButton) {
       const person = messageRecipientResults.find((item) => item.id === memberButton.dataset.messageUserId) ||
